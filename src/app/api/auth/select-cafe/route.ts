@@ -15,6 +15,7 @@ export const runtime = 'nodejs';
 
 interface ProfileRow {
   is_super_admin: boolean;
+  token_version: number;
 }
 
 export async function POST(req: Request) {
@@ -36,10 +37,14 @@ export async function POST(req: Request) {
     const sub = pickClaims.sub;
 
     const { rows: profileRows } = await sql<ProfileRow>`
-      SELECT is_super_admin FROM profiles WHERE id = ${sub} AND is_active = TRUE LIMIT 1
+      SELECT is_super_admin, token_version FROM profiles WHERE id = ${sub} AND is_active = TRUE LIMIT 1
     `;
     const profile = profileRows[0];
     if (!profile) return NextResponse.json({ error: 'Account not found' }, { status: 401 });
+    // Session revocation: a PIN reset (token_version bump) since login voids the picker cookie.
+    if (pickClaims.token_version !== profile.token_version) {
+      return NextResponse.json({ error: 'Session expired — please log in again', code: 'pick_expired' }, { status: 401 });
+    }
 
     // Super admin choosing to go to /super instead of a cafe.
     if (goSuper === true) {

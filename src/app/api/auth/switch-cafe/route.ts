@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import {
+  getSessionClaims,
   requireUser,
   signFullSession,
   AuthError,
@@ -25,6 +26,13 @@ export async function POST(req: Request) {
   }
 
   try {
+    // A view-as session must not be traded for a normal 7-day session of the
+    // person being viewed (that would drop the 1-hour limit and the admin binding).
+    const claims = await getSessionClaims();
+    if (claims?.impersonator_id) {
+      return NextResponse.json({ error: 'Switching cafe is unavailable in impersonation mode.' }, { status: 403 });
+    }
+
     const user = await requireUser();
 
     // One rule for access to a cafe: src/lib/cafeAccess.ts.

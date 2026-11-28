@@ -6,7 +6,12 @@
  *                    is_super_admin. 7-day rolling. Set after a user has
  *                    chosen their active cafe (or has only one / is super-only).
  *   cafeos_pick    — pre-selection token; 5 min. Set only when a user has
- *                    multiple destinations after login. Contains sub only.
+ *                    multiple destinations after login. Contains sub and
+ *                    token_version (a PIN reset in those 5 minutes voids it).
+ *
+ * An impersonation ("view as") session lasts IMPERSONATION_MAX_AGE and carries
+ * the super admin's own token_version; it dies when that admin's counter moves,
+ * or the admin is disabled or demoted.
  *
  * Key helpers:
  *   requireTenantUser()        → TenantCtx  (needs active cafe, raises if suspended)
@@ -38,6 +43,7 @@ export const SESSION_COOKIE_OPTIONS = {
 } as const;
 
 export const SESSION_COOKIE_MAX_AGE = 60 * 60 * 24 * 7; // 7 days
+export const IMPERSONATION_MAX_AGE = 60 * 60;            // 1 hour
 const PICK_COOKIE_MAX_AGE = 60 * 5;                      // 5 minutes
 const BCRYPT_COST = 12;
 
@@ -82,6 +88,9 @@ interface SessionClaims {
   role: MembershipRole | null;
   is_super_admin: boolean;
   impersonator_id?: string;
+  // The impersonating super admin's token_version at sign time. Required when
+  // impersonator_id is set; a missing value is treated as revoked.
+  impersonator_token_version?: number;
   // Snapshot of profiles.token_version at sign time. A later bump (PIN reset /
   // global disable) makes this token stale and it is rejected on next request.
   token_version: number;
@@ -91,6 +100,7 @@ interface SessionClaims {
 interface PickClaims {
   sub: string;
   pick: true;
+  token_version: number;
 }
 
 export interface SessionUser {
@@ -119,24 +129,26 @@ function getSecret(): Uint8Array {
   return new TextEncoder().encode(s);
 }
 
-async function signSessionJwt(claims: SessionClaims): Promise<string> {
+async function signSessionJwt(claims: SessionClaims, maxAgeSeconds: number = SESSION_COOKIE_MAX_AGE): Promise<string> {
   return new SignJWT({
     cafe_id: claims.cafe_id,
     cafe_slug: claims.cafe_slug,
     role: claims.role,
     is_super_admin: claims.is_super_admin,
     token_version: claims.token_version,
-    ...(claims.impersonator_id ? { impersonator_id: claims.impersonator_id } : {}),
+    ...(claims.impersonator_id
+      ? { impersonator_id: claims.impersonator_id, impersonator_token_version: claims.impersonator_token_version }
+      : {}),
   })
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(claims.sub)
     .setIssuedAt()
-    .setExpirationTime(`${SESSION_COOKIE_MAX_AGE}s`)
+    .setExpirationTime(`${maxAgeSeconds}s`)
     .sign(getSecret());
 }
 
-async function signPickJwt(sub: string): Promise<string> {
-  return new SignJWT({ pick: true })
+async function signPickJwt(sub: string, tokenVersion: number): Promise<string> {
+  return new SignJWT({ pick: true, token_version: tokenVersion })
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(sub)
     .setIssuedAt()
@@ -155,6 +167,8 @@ async function verifySessionJwt(token: string): Promise<SessionClaims | null> {
       role: (payload.role as MembershipRole | null) ?? null,
       is_super_admin: Boolean(payload.is_super_admin),
       impersonator_id: payload.impersonator_id as string | undefined,
+      impersonator_token_version:
+        typeof payload.impersonator_token_version === 'number' ? payload.impersonator_token_version : undefined,
       // Tokens minted before this field existed are treated as version 0, which
       // matches the pre-migration default so no one is force-logged-out on deploy.
       token_version: typeof payload.token_version === 'number' ? payload.token_version : 0,
@@ -168,7 +182,9 @@ async function verifyPickJwt(token: string): Promise<PickClaims | null> {
   try {
     const { payload } = await jwtVerify(token, getSecret());
     if (typeof payload.sub !== 'string' || payload.pick !== true) return null;
-    return { sub: payload.sub, pick: true };
+    // Fail closed: a pick token without a counter cannot be checked for revocation.
+    if (typeof payload.token_version !== 'number') return null;
+    return { sub: payload.sub, pick: true, token_version: payload.token_version };
   } catch {
     return null;
   }
@@ -328,7 +344,7 @@ export async function login(phoneE164: string, pin: string): Promise<LoginResult
   }
 
   // Multiple destinations → issue pick token; caller sets cafeos_pick cookie.
-  const pickToken = await signPickJwt(row.id);
+  const pickToken = await signPickJwt(row.id, row.token_version);
   return { kind: 'pick', sub: row.id, pickToken, memberships, isSuperAdmin: row.is_super_admin };
 }
 
@@ -385,6 +401,26 @@ async function getPickClaimsFromCookies(): Promise<PickClaims | null> {
   return verifyPickJwt(token);
 }
 
+/**
+ * For an impersonation session: is the super admin behind it still entitled to it?
+ * The admin must still exist, be active, be a super admin, and have the same
+ * token_version as when the session was minted. Non-impersonation sessions pass.
+ */
+export async function impersonatorStillValid(claims: SessionClaims): Promise<boolean> {
+  if (!claims.impersonator_id) return true;
+  if (claims.impersonator_token_version === undefined) return false;
+  const { rows } = await sql<{ is_active: boolean; is_super_admin: boolean; token_version: number }>`
+    SELECT is_active, is_super_admin, token_version
+      FROM profiles
+     WHERE id = ${claims.impersonator_id}
+     LIMIT 1
+  `;
+  const admin = rows[0];
+  return Boolean(
+    admin && admin.is_active && admin.is_super_admin && admin.token_version === claims.impersonator_token_version,
+  );
+}
+
 /** Full user including membership list. Used by /api/auth/me. */
 export async function getCurrentUser(): Promise<SessionUser | null> {
   const claims = await getSessionClaimsFromCookies();
@@ -403,6 +439,7 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
   // Session revocation: a bumped token_version (PIN reset / disable) invalidates
   // any token minted before the bump.
   if (row.token_version !== claims.token_version) return null;
+  if (!(await impersonatorStillValid(claims))) return null;
 
   const memRows = await listActiveMemberships(row.id);
   const memberships: MembershipInfo[] = memRows.map((m) => ({
@@ -456,6 +493,9 @@ export async function requireTenantUser(): Promise<TenantCtx> {
     throw new AuthError('inactive', 'This account is disabled. Contact your manager.');
   }
   if (membership.token_version !== claims.token_version) {
+    throw new AuthError('unauthorized', 'Your session has expired. Please sign in again.');
+  }
+  if (!(await impersonatorStillValid(claims))) {
     throw new AuthError('unauthorized', 'Your session has expired. Please sign in again.');
   }
   if (!membership.employment_active) {
@@ -516,7 +556,8 @@ export async function signFullSession(
   cafeSlug: string | null,
   role: MembershipRole | null,
   isSuperAdmin: boolean,
-  impersonatorId?: string,
+  impersonator?: { id: string; tokenVersion: number },
+  maxAgeSeconds: number = SESSION_COOKIE_MAX_AGE,
 ): Promise<string> {
   // Stamp the current token_version so the minted token is bound to the live
   // revocation counter (a later bump invalidates it).
@@ -524,11 +565,19 @@ export async function signFullSession(
     SELECT token_version FROM profiles WHERE id = ${sub} LIMIT 1
   `;
   const tokenVersion = rows[0]?.token_version ?? 0;
-  return signSessionJwt({ sub, cafe_id: cafeId, cafe_slug: cafeSlug, role, is_super_admin: isSuperAdmin, impersonator_id: impersonatorId, token_version: tokenVersion });
-}
-
-export async function signPickToken(sub: string): Promise<string> {
-  return signPickJwt(sub);
+  return signSessionJwt(
+    {
+      sub,
+      cafe_id: cafeId,
+      cafe_slug: cafeSlug,
+      role,
+      is_super_admin: isSuperAdmin,
+      impersonator_id: impersonator?.id,
+      impersonator_token_version: impersonator?.tokenVersion,
+      token_version: tokenVersion,
+    },
+    maxAgeSeconds,
+  );
 }
 
 /** Read and verify the pick cookie — used by /api/auth/select-cafe. */
