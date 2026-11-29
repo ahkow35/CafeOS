@@ -83,6 +83,37 @@ export function sessionRevocationCases(): void {
     });
   });
 
+  describe('session revocation: a PIN reset racing a session exchange', () => {
+    // The exchange routes (select-cafe, switch-cafe, stop-impersonating, impersonate) check the
+    // counter, then sign. A PIN reset can commit in between. signFullSession must stamp the
+    // counter the route checked, not re-read it, so the new session is born stale and refused.
+    test('a session signed with the checked counter after a concurrent bump is refused', async () => {
+      process.env.JWT_SECRET = serverJwtSecret();
+      const { signFullSession } = await import('../../../src/lib/auth');
+      const person = await newMember('staff', env.cafe1);
+      const checked = (await row<{ token_version: number }>(`SELECT token_version FROM profiles WHERE id = $1`, [person.id]))!.token_version;
+      const slug = (await row<{ slug: string }>(`SELECT slug FROM cafes WHERE id = $1`, [env.cafe1]))!.slug;
+      await bump(person.id); // the PIN reset commits after the route's check, before signing
+      const jwt = await signFullSession(person.id, env.cafe1, slug, 'staff', false, checked);
+      assert.equal(payloadOf(`cafeos_session=${jwt}`).token_version, checked);
+      const cookie = `cafeos_session=${jwt}`;
+      refuse('session revocation | GET tasks | session minted with the counter checked before a PIN reset', await api('GET', '/api/tasks', { cookie }), 401);
+      const me = await api('GET', '/api/auth/me', { cookie });
+      expectStatus(me, 200);
+      assert.equal(me.json.user, null);
+    });
+
+    test('select-cafe stamps the counter from the picker cookie it checked', async () => {
+      const person = await newMember('staff', env.cafe1);
+      await addMembership(person.id, env.cafe2, 'staff');
+      await bump(person.id); // counter is now 1 before login, so a default of 0 would not pass
+      const login = await api('POST', '/api/auth/login', { body: { phone: person.phone, pin: PIN } });
+      const r = await api('POST', '/api/auth/select-cafe', { cookie: cookieOf(login, 'cafeos_pick'), body: { cafeId: env.cafe1 } });
+      expectStatus(r, 200);
+      assert.equal(payloadOf(cookieOf(r, 'cafeos_session')).token_version, 1);
+    });
+  });
+
   describe('session revocation: view-as session', () => {
     test('a view-as session lasts one hour, not seven days', async () => {
       const { cookie, reply } = await viewAs();

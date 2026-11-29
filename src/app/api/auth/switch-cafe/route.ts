@@ -34,6 +34,10 @@ export async function POST(req: Request) {
     }
 
     const user = await requireUser();
+    // requireUser checked this cookie's counter against the DB; stamp that same value.
+    if (!claims || claims.sub !== user.id) {
+      throw new AuthError('unauthorized', 'Not signed in');
+    }
 
     // One rule for access to a cafe: src/lib/cafeAccess.ts.
     const access = await lookupCafeAccess(user.id, cafeId);
@@ -50,6 +54,7 @@ export async function POST(req: Request) {
       access.cafeSlug!,
       access.role!,
       user.is_super_admin,
+      claims.token_version,
     );
 
     const res = NextResponse.json({ redirect: `/c/${access.cafeSlug}/` });

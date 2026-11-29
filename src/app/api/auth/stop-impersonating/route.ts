@@ -57,7 +57,7 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   // Restore a super-admin session with no active cafe (lands at /super).
-  const token = await signFullSession(admin.id, null, null, null, true);
+  const token = await signFullSession(admin.id, null, null, null, true, claims.impersonator_token_version);
   const cookieStore = await cookies();
   cookieStore.set(SESSION_COOKIE, token, { ...SESSION_COOKIE_OPTIONS, maxAge: SESSION_COOKIE_MAX_AGE });
 

@@ -827,6 +827,12 @@
       "error": "Your session has expired. Please sign in again."
     }
   },
+  "session revocation | GET tasks | session minted with the counter checked before a PIN reset": {
+    "status": 401,
+    "body": {
+      "error": "Your session has expired. Please sign in again."
+    }
+  },
   "session revocation | GET tasks | view-as after the admin was demoted": {
     "status": 401,
     "body": {

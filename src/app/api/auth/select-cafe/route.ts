@@ -51,7 +51,7 @@ export async function POST(req: Request) {
       if (!profile.is_super_admin) {
         return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
       }
-      const token = await signFullSession(sub, null, null, null, true);
+      const token = await signFullSession(sub, null, null, null, true, pickClaims.token_version);
       const res = NextResponse.json({ redirect: '/super' });
       res.cookies.set(SESSION_COOKIE, token, { ...SESSION_COOKIE_OPTIONS, maxAge: SESSION_COOKIE_MAX_AGE });
       res.cookies.set(PICK_COOKIE, '', { ...SESSION_COOKIE_OPTIONS, maxAge: 0 });
@@ -78,6 +78,7 @@ export async function POST(req: Request) {
       access.cafeSlug!,
       access.role!,
       profile.is_super_admin,
+      pickClaims.token_version,
     );
 
     const res = NextResponse.json({ redirect: `/c/${access.cafeSlug}/` });

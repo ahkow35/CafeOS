@@ -57,6 +57,7 @@ export async function POST(
       cafe_slug,
       role,
       false,           // impersonated user is not a super admin
+      access.tokenVersion, // read in the same query that checked the target's access
       // impersonator_id is stamped on every audit_log row during this session.
       { id: admin.id, tokenVersion: adminClaims.token_version },
       IMPERSONATION_MAX_AGE, // the JWT itself expires in 1 hour, not just the cookie

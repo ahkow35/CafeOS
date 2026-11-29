@@ -556,15 +556,14 @@ export async function signFullSession(
   cafeSlug: string | null,
   role: MembershipRole | null,
   isSuperAdmin: boolean,
+  // The session counter the caller already checked (from the verified cookie, or read in
+  // the same query that authorized the exchange). Never re-read here: a PIN reset that
+  // commits between the caller's check and signing would otherwise be stamped into a
+  // fresh 7-day session that survives it. A stale value makes the token die at once.
+  tokenVersion: number,
   impersonator?: { id: string; tokenVersion: number },
   maxAgeSeconds: number = SESSION_COOKIE_MAX_AGE,
 ): Promise<string> {
-  // Stamp the current token_version so the minted token is bound to the live
-  // revocation counter (a later bump invalidates it).
-  const { rows } = await sql<{ token_version: number }>`
-    SELECT token_version FROM profiles WHERE id = ${sub} LIMIT 1
-  `;
-  const tokenVersion = rows[0]?.token_version ?? 0;
   return signSessionJwt(
     {
       sub,
