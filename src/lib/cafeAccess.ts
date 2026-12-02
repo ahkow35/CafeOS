@@ -45,6 +45,8 @@ export interface CafeAccess {
   cafeSlug: string | null;
   cafeName: string | null;
   cafeLogoUrl: string | null;
+  /** profiles.token_version, read in the same query as the facts. */
+  tokenVersion: number;
 }
 
 interface AccessRow {
@@ -57,6 +59,7 @@ interface AccessRow {
   cafe_slug: string | null;
   cafe_name: string | null;
   cafe_logo_url: string | null;
+  token_version: number;
 }
 
 /**
@@ -68,7 +71,7 @@ export async function lookupCafeAccess(userId: string, cafeId: string): Promise<
   const { rows } = await sql<AccessRow>`
     SELECT m.status AS membership_status, m.employment_active, p.is_active AS profile_active,
            c.status AS cafe_status, m.role, c.id AS cafe_id, c.slug AS cafe_slug, c.name AS cafe_name,
-           c.logo_url AS cafe_logo_url
+           c.logo_url AS cafe_logo_url, p.token_version
       FROM profiles p
       LEFT JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = ${cafeId}
       LEFT JOIN cafes c ON c.id = ${cafeId}
@@ -90,6 +93,7 @@ export async function lookupCafeAccess(userId: string, cafeId: string): Promise<
     cafeSlug: r.cafe_slug,
     cafeName: r.cafe_name,
     cafeLogoUrl: r.cafe_logo_url,
+    tokenVersion: r.token_version,
   };
 }
 

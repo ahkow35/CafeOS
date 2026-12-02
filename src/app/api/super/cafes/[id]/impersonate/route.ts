@@ -3,9 +3,11 @@ import { cookies } from 'next/headers';
 import { lookupCafeAccess } from '@/lib/cafeAccess';
 import {
   requireSuperAdmin,
+  getSessionClaims,
   signFullSession,
   SESSION_COOKIE,
   SESSION_COOKIE_OPTIONS,
+  IMPERSONATION_MAX_AGE,
   AuthError,
 } from '@/lib/auth';
 
@@ -13,16 +15,19 @@ export const runtime = 'nodejs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// Impersonation sessions are short-lived — they should not outlive the admin's
-// working window the way a normal 7-day session does.
-const IMPERSONATION_MAX_AGE = 60 * 60; // 1 hour
-
 export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ): Promise<Response> {
   try {
     const admin = await requireSuperAdmin();
+    // Bind the view-as session to the admin's own session counter, taken from the
+    // admin's verified session (requireSuperAdmin checked it against the DB), so a
+    // later bump — PIN reset, disable — ends the view-as session too.
+    const adminClaims = await getSessionClaims();
+    if (!adminClaims || adminClaims.sub !== admin.id) {
+      throw new AuthError('unauthorized', 'Not signed in');
+    }
     const { id: cafeId } = await params;
     if (!UUID_RE.test(cafeId)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 });
 
@@ -52,7 +57,10 @@ export async function POST(
       cafe_slug,
       role,
       false,           // impersonated user is not a super admin
-      admin.id,        // impersonator_id — stamped on every audit_log row during this session
+      access.tokenVersion, // read in the same query that checked the target's access
+      // impersonator_id is stamped on every audit_log row during this session.
+      { id: admin.id, tokenVersion: adminClaims.token_version },
+      IMPERSONATION_MAX_AGE, // the JWT itself expires in 1 hour, not just the cookie
     );
 
     const cookieStore = await cookies();

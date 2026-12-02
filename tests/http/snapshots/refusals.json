@@ -827,6 +827,69 @@
       "error": "Your session has expired. Please sign in again."
     }
   },
+  "session revocation | GET tasks | session minted with the counter checked before a PIN reset": {
+    "status": 401,
+    "body": {
+      "error": "Your session has expired. Please sign in again."
+    }
+  },
+  "session revocation | GET tasks | view-as after the admin was demoted": {
+    "status": 401,
+    "body": {
+      "error": "Your session has expired. Please sign in again."
+    }
+  },
+  "session revocation | GET tasks | view-as after the admin was disabled": {
+    "status": 401,
+    "body": {
+      "error": "Your session has expired. Please sign in again."
+    }
+  },
+  "session revocation | GET tasks | view-as after the admin's counter moved": {
+    "status": 401,
+    "body": {
+      "error": "Your session has expired. Please sign in again."
+    }
+  },
+  "session revocation | GET tasks | view-as after the admin's counter moved and the person viewed was disabled": {
+    "status": 401,
+    "body": {
+      "error": "Your session has expired. Please sign in again."
+    }
+  },
+  "session revocation | mint a Telegram link code with a picker cookie as the session": {
+    "status": 401,
+    "body": {
+      "error": "Not signed in"
+    }
+  },
+  "session revocation | select a cafe with a picker cookie from before a PIN reset": {
+    "status": 401,
+    "body": {
+      "error": "Session expired — please log in again",
+      "code": "pick_expired"
+    }
+  },
+  "session revocation | select a cafe with a picker cookie that has no session counter": {
+    "status": 401,
+    "body": {
+      "error": "Session expired — please log in again",
+      "code": "pick_expired"
+    }
+  },
+  "session revocation | switch cafe while viewing as someone": {
+    "status": 403,
+    "body": {
+      "error": "Switching cafe is unavailable in impersonation mode."
+    }
+  },
+  "session revocation | switch cafe with a view-as session after the admin's counter moved": {
+    "status": 401,
+    "body": {
+      "error": "Not signed in",
+      "code": "unauthorized"
+    }
+  },
   "sign in | bad JSON": {
     "status": 400,
     "body": {
