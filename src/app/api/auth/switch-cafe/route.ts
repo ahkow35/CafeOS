@@ -26,14 +26,14 @@ export async function POST(req: Request) {
   }
 
   try {
+    // Revoked sessions (including a revoked view-as session) get 401 first.
+    const user = await requireUser();
     // A view-as session must not be traded for a normal 7-day session of the
     // person being viewed (that would drop the 1-hour limit and the admin binding).
     const claims = await getSessionClaims();
     if (claims?.impersonator_id) {
       return NextResponse.json({ error: 'Switching cafe is unavailable in impersonation mode.' }, { status: 403 });
     }
-
-    const user = await requireUser();
     // requireUser checked this cookie's counter against the DB; stamp that same value.
     if (!claims || claims.sub !== user.id) {
       throw new AuthError('unauthorized', 'Not signed in');

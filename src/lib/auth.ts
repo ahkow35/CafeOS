@@ -159,7 +159,8 @@ async function signPickJwt(sub: string, tokenVersion: number): Promise<string> {
 async function verifySessionJwt(token: string): Promise<SessionClaims | null> {
   try {
     const { payload } = await jwtVerify(token, getSecret());
-    if (typeof payload.sub !== 'string') return null;
+    // A pick token is signed with the same key; it is never a session.
+    if (typeof payload.sub !== 'string' || payload.pick === true) return null;
     return {
       sub: payload.sub,
       cafe_id: (payload.cafe_id as string | null) ?? null,
@@ -485,6 +486,10 @@ export async function requireTenantUser(): Promise<TenantCtx> {
   // Re-validate everything live on each request — the JWT is only a claim, the DB
   // is truth. Catches: global account disable, session revocation (token_version
   // bump), café-scoped employment disable, membership removal, café suspension.
+  // A revoked view-as session is refused first, so it learns nothing about the target.
+  if (!(await impersonatorStillValid(claims))) {
+    throw new AuthError('unauthorized', 'Your session has expired. Please sign in again.');
+  }
   const membership = await lookupRequestAccess(claims.sub, claims.cafe_id);
   if (!membership) {
     throw new AuthError('no_active_membership', 'Your membership in this cafe is no longer active');
@@ -493,9 +498,6 @@ export async function requireTenantUser(): Promise<TenantCtx> {
     throw new AuthError('inactive', 'This account is disabled. Contact your manager.');
   }
   if (membership.token_version !== claims.token_version) {
-    throw new AuthError('unauthorized', 'Your session has expired. Please sign in again.');
-  }
-  if (!(await impersonatorStillValid(claims))) {
     throw new AuthError('unauthorized', 'Your session has expired. Please sign in again.');
   }
   if (!membership.employment_active) {

@@ -81,6 +81,20 @@ export function sessionRevocationCases(): void {
       const login = await api('POST', '/api/auth/login', { body: { phone: person.phone, pin: PIN } });
       expectStatus(await api('POST', '/api/auth/select-cafe', { cookie: cookieOf(login, 'cafeos_pick'), body: { cafeId: env.cafe1 } }), 200);
     });
+
+    test('a picker cookie copied into the session cookie is not a session', async () => {
+      // Both cookies are signed with the same key; only the pick flag tells them apart.
+      const person = await newMember('staff', env.cafe1);
+      await addMembership(person.id, env.cafe2, 'staff');
+      const login = await api('POST', '/api/auth/login', { body: { phone: person.phone, pin: PIN } });
+      const pick = cookieOf(login, 'cafeos_pick');
+      assert.ok(pick);
+      const cookie = `cafeos_session=${pick.slice(pick.indexOf('=') + 1)}`;
+      const me = await api('GET', '/api/auth/me', { cookie });
+      expectStatus(me, 200);
+      assert.equal(me.json.user, null);
+      refuse('session revocation | mint a Telegram link code with a picker cookie as the session', await api('POST', '/api/telegram-link', { cookie }), 401);
+    });
   });
 
   describe('session revocation: a PIN reset racing a session exchange', () => {
@@ -161,6 +175,22 @@ export function sessionRevocationCases(): void {
       const r = await api('POST', '/api/auth/switch-cafe', { cookie, body: { cafeId: env.cafe2 } });
       refuse('session revocation | switch cafe while viewing as someone', r, 403);
       assert.equal(cookieOf(r, 'cafeos_session'), '');
+    });
+
+    test('a revoked view-as session is told to sign in when it tries to switch cafe', async () => {
+      const { admin, target, cookie } = await viewAs();
+      await addMembership(target.id, env.cafe2, 'staff');
+      await bump(admin.id);
+      const r = await api('POST', '/api/auth/switch-cafe', { cookie, body: { cafeId: env.cafe2 } });
+      refuse('session revocation | switch cafe with a view-as session after the admin\'s counter moved', r, 401);
+    });
+
+    test('a revoked view-as session learns nothing about the person it viewed', async () => {
+      // The admin check comes first, so a revoked admin cannot tell whether the target was disabled.
+      const { admin, target, cookie } = await viewAs();
+      await bump(admin.id);
+      await row(`UPDATE profiles SET is_active = FALSE WHERE id = $1`, [target.id]);
+      refuse('session revocation | GET tasks | view-as after the admin\'s counter moved and the person viewed was disabled', await api('GET', '/api/tasks', { cookie }), 401);
     });
 
     test('stopping an unchanged view-as session restores the admin', async () => {
