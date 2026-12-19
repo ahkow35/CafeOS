@@ -40,6 +40,7 @@ being mixed); seeding by café name (would bring back a type an owner renamed or
 ### Why
 Rows were tall and the list had no way to find a person. UI only: no data or API change.
 Rejected: moving Reset PIN/Disable/Remove into the panel too; kept on the row by Nyan's decision.
+
 ## 2026-12-19 — Leave balances move into one file
 
 ### Summary
