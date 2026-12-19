@@ -30,7 +30,7 @@ membership, so past years are never rewritten by a later rule change, double spe
      freezes balance and role changes for the old app, writes the 2026 record for every membership and the one-row cut-over record.
      Re-runnable (a no-op once the cut-over record exists). If it aborts on a lock timeout or deadlock, nothing was written: run it again.
   Then merge STRAIGHT AWAY: until the new app is live the old app cannot change a balance or a role (hourly rate, disable and hiring still work).
-- The new app refuses leave changes, with a clear error, if the cut-over record is missing, so merging before step 2 is safe but leave stays unavailable.
+- The new app refuses leave changes, with a clear error, if the cut-over record is missing. Do not merge before both files are applied.
 - Rollback of step 2 (only if the new app did not go live; owner adjustments written by it are lost), one transaction:
   BEGIN; SET LOCAL lock_timeout = '5s'; DROP TRIGGER IF EXISTS trg_leave_cutover_freeze ON public.cafe_memberships;
   DROP FUNCTION IF EXISTS public.leave_cutover_freeze(); DELETE FROM public.leave_years; DELETE FROM public.leave_cutover; COMMIT;

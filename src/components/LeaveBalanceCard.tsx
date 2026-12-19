@@ -4,8 +4,8 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 
 interface LeaveBalanceCardProps {
-    annualBalance: number;
-    medicalBalance: number;
+    annualBalance: number | string;
+    medicalBalance: number | string;
     /** Carried days still usable today and the last day to use them (carry-forward on and before the cutoff). */
     carriedNote?: string | null;
 }

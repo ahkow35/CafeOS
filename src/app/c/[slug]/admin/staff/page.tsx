@@ -640,13 +640,15 @@ export default function AdminStaffPage() {
                                                 <strong>{member.leave ? member.leave.medical.remaining : '-'}</strong>
                                             </span>
                                             <span>
-                                                <span>Entitlement </span>
+                                                <span aria-hidden="true">Entitlement </span>
+                                                <span className="sr-only">Annual then medical entitlement: </span>
                                                 <strong>{member.leave?.annualNotSet ? 'Not set' : (member.leave?.annual.entitlement ?? '-')}</strong>
                                                 <span> / </span>
                                                 <strong>{member.leave?.medical.entitlement ?? '-'}</strong>
                                             </span>
                                             <span>
-                                                <span>Carried </span>
+                                                <span aria-hidden="true">Carried </span>
+                                                <span className="sr-only">Carried annual days: </span>
                                                 <strong>
                                                     {member.leave && member.leave.annual.carried > 0
                                                         ? carriedText(member.leave.annual.carried, member.leave.annual.carriedExpiresOn)

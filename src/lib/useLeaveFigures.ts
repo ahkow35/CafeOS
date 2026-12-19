@@ -38,9 +38,9 @@ export function useLeaveFigures(date: string) {
   return { data, error, reload };
 }
 
-/** "5 days, until 31 Mar 2027": how carried days are described. */
+/** "5 days, use by 31 Mar 2027": how carried days are described. */
 export function carriedText(days: number, expiresOn: string | null): string {
-  const d = `${days} carried day${days === 1 ? '' : 's'}`;
+  const d = `${days} day${days === 1 ? '' : 's'}`;
   if (!expiresOn) return d;
   const label = new Date(`${expiresOn}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
   return `${d}, use by ${label}`;

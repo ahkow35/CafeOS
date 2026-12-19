@@ -32,7 +32,7 @@ export default function LeavePage() {
     const { slug } = useParams<{ slug: string }>();
     const toast = useToast();
 
-    const { data: figuresReply, reload: reloadFigures } = useLeaveFigures('');
+    const { data: figuresReply, error: figuresError, reload: reloadFigures } = useLeaveFigures('');
     const figures = figuresReply?.figures;
     const [requests, setRequests] = useState<LeaveRequest[]>([]);
     const [requestsLoading, setRequestsLoading] = useState(true);
@@ -111,10 +111,11 @@ export default function LeavePage() {
                             <BarChart3 size={20} />
                             <span>Your Balance</span>
                         </h2>
+                        {figuresError && !figures && <div className="form-error mb-md">{figuresError}</div>}
                         <LeaveBalanceCard
-                            annualBalance={figures?.annual.available ?? 0}
-                            medicalBalance={figures?.medical.available ?? 0}
-                            carriedNote={figures && figures.annual.carried > 0 ? `incl. ${carriedText(figures.annual.carried, figures.annual.carriedExpiresOn)}` : null}
+                            annualBalance={figures ? figures.annual.available : '-'}
+                            medicalBalance={figures ? figures.medical.available : '-'}
+                            carriedNote={figures && figures.annual.carried > 0 ? `incl. ${carriedText(figures.annual.carried, figures.annual.carriedExpiresOn)} carried` : null}
                         />
                     </section>
 

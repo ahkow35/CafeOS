@@ -60,6 +60,11 @@ export default function AdminSettingsPage() {
 
     const saveRules = async () => {
         if (!rules || !savedRules) return;
+        const whole = (v: string, max: number) => /^\d+$/.test(v.trim()) && Number(v) <= max;
+        if (!whole(rules.annual, 365) || !whole(rules.medical, 365) || !whole(rules.carry, 12)) {
+            toast('Enter whole numbers: 0 to 365 days for leave, 0 to 12 months for carry-forward.', 'error');
+            return;
+        }
         const body: Record<string, number> = {};
         if (rules.annual !== savedRules.annual) body.default_annual_entitlement = Number(rules.annual);
         if (rules.medical !== savedRules.medical) body.default_medical_entitlement = Number(rules.medical);

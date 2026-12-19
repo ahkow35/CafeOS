@@ -219,7 +219,7 @@ export default function LeaveApplicationForm() {
                                 </div>
                                 {figures && figures.annual.carried > 0 && (
                                     <div className="text-muted" style={{ fontSize: '0.7rem' }}>
-                                        incl. {carriedText(figures.annual.carried, figures.annual.carriedExpiresOn)}
+                                        incl. {carriedText(figures.annual.carried, figures.annual.carriedExpiresOn)} carried
                                     </div>
                                 )}
                             </button>
@@ -283,7 +283,7 @@ export default function LeaveApplicationForm() {
                             {kindFigures && hasBalance && startDate && (
                                 <p className="form-hint mt-xs text-muted" style={{ fontSize: '0.75rem' }}>
                                     {kindFigures.remaining} day{kindFigures.remaining === 1 ? '' : 's'} left in {kindFigures.year}
-                                    {kindFigures.carried > 0 ? `, plus ${carriedText(kindFigures.carried, kindFigures.carriedExpiresOn)}` : ''}
+                                    {kindFigures.carried > 0 ? `, plus ${carriedText(kindFigures.carried, kindFigures.carriedExpiresOn)} carried` : ''}
                                 </p>
                             )}
                         </div>
