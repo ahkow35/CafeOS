@@ -1,22 +1,8 @@
 import { NextResponse } from 'next/server';
-import { sql } from '@/lib/db';
 import { requireTenantUser, AuthError } from '@/lib/auth';
+import { listProfilesWithBalances } from '@/lib/leaveBalance';
 
 export const runtime = 'nodejs';
-
-interface ProfileRow {
-  id: string;
-  phone_e164: string;
-  full_name: string;
-  job_title: string | null;
-  role: 'staff' | 'manager' | 'owner' | 'part_timer';
-  annual_leave_balance: number;
-  medical_leave_balance: number;
-  hourly_rate: string | null;
-  is_active: boolean;
-  email: string | null;
-  created_at: string;
-}
 
 /**
  * Roster for any signed-in user within their active cafe. Used by:
@@ -31,26 +17,7 @@ export async function GET() {
     const ctx = await requireTenantUser();
     const includeInactive = ctx.role === 'owner';
 
-    const { rows } = includeInactive
-      ? await sql<ProfileRow>`
-          SELECT p.id, p.phone_e164, p.full_name, m.job_title,
-                 m.role,
-                 m.annual_leave_balance, m.medical_leave_balance, m.hourly_rate,
-                 m.employment_active AS is_active, p.email, p.created_at
-            FROM profiles p
-            JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = ${ctx.cafeId}
-           ORDER BY p.full_name ASC
-        `
-      : await sql<ProfileRow>`
-          SELECT p.id, p.phone_e164, p.full_name, m.job_title,
-                 m.role,
-                 m.annual_leave_balance, m.medical_leave_balance, m.hourly_rate,
-                 m.employment_active AS is_active, p.email, p.created_at
-            FROM profiles p
-            JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = ${ctx.cafeId}
-           WHERE m.employment_active = TRUE AND m.status = 'active'
-           ORDER BY p.full_name ASC
-        `;
+    const { rows } = await listProfilesWithBalances(ctx.cafeId, includeInactive);
 
     // Privacy: only managers/owners may see contact + pay + leave fields. Staff and
     // part-timers get a minimal roster (their own sensitive data is on /api/auth/me).
