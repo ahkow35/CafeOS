@@ -16,11 +16,12 @@
 
 import { put, del } from '@vercel/blob';
 
-export type AttachmentKind = 'medical-cert' | 'claim-receipt';
+export type AttachmentKind = 'medical-cert' | 'claim-receipt' | 'special-leave-doc';
 
 const PREFIX: Record<AttachmentKind, string> = {
   'medical-cert': 'medical-certificates',
   'claim-receipt': 'claim-receipts',
+  'special-leave-doc': 'special-leave-documents',
 };
 
 // Vercel Blob public URLs live on this host suffix. Locking attachment fetches to

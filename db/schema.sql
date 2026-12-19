@@ -138,13 +138,31 @@ CREATE INDEX IF NOT EXISTS idx_pin_reset_tokens_ip_created
     ON public.pin_reset_tokens(request_ip_hash, created_at DESC);
 
 -- ─────────────────────────────────────────────────────────────────────────────
+-- SPECIAL LEAVE TYPES (café-defined: seeded 'Compassionate' and 'Hospitalisation')
+-- Retiring a type sets active = FALSE; old requests keep pointing at it.
+-- Mirrors db/migrations/2026-12-19-special-leave.sql.
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS public.special_leave_types (
+    id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    cafe_id     UUID NOT NULL REFERENCES public.cafes(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 60),
+    active      BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT special_leave_types_cafe_id_id_key UNIQUE (cafe_id, id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS special_leave_types_active_name_key
+    ON public.special_leave_types (cafe_id, lower(btrim(name))) WHERE active;
+
+-- ─────────────────────────────────────────────────────────────────────────────
 -- LEAVE REQUESTS
 -- ─────────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.leave_requests (
     id                  UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     cafe_id             UUID NOT NULL REFERENCES public.cafes(id),
     user_id             UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
-    leave_type          TEXT NOT NULL CHECK (leave_type IN ('annual', 'medical')),
+    leave_type          TEXT NOT NULL,
+    special_leave_type_id UUID, -- set if and only if leave_type = 'special'
     start_date          DATE NOT NULL,
     end_date            DATE NOT NULL,
     days_requested      INTEGER NOT NULL,
@@ -158,7 +176,15 @@ CREATE TABLE IF NOT EXISTS public.leave_requests (
     owner_action_by     UUID REFERENCES public.profiles(id),
     owner_action_at     TIMESTAMPTZ,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT leave_requests_leave_type_check
+        CHECK (leave_type IN ('annual', 'medical', 'special')),
+    CONSTRAINT leave_requests_special_type_consistent
+        CHECK ((leave_type = 'special') = (special_leave_type_id IS NOT NULL)),
+    -- A request can only point at a type of its own café.
+    CONSTRAINT leave_requests_special_type_fk
+        FOREIGN KEY (cafe_id, special_leave_type_id)
+        REFERENCES public.special_leave_types (cafe_id, id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_leave_requests_user   ON public.leave_requests(user_id);
@@ -470,7 +496,7 @@ BEGIN
                 'status', jsonb_build_array(OLD.status, NULL),
                 'days_requested', OLD.days_requested,
                 'leave_type', OLD.leave_type,
-                'refunded', (OLD.status IN ('pending_manager', 'pending_owner', 'approved'))
+                'refunded', (OLD.status IN ('pending_manager', 'pending_owner', 'approved') AND OLD.leave_type <> 'special')
             )
         );
         RETURN OLD;
@@ -623,6 +649,11 @@ CREATE TRIGGER trg_assert_cafe_match
 DROP TRIGGER IF EXISTS trg_assert_cafe_match ON public.cafe_memberships;
 CREATE TRIGGER trg_assert_cafe_match
     BEFORE INSERT OR UPDATE ON public.cafe_memberships
+    FOR EACH ROW EXECUTE FUNCTION public.assert_cafe_match();
+
+DROP TRIGGER IF EXISTS trg_assert_cafe_match ON public.special_leave_types;
+CREATE TRIGGER trg_assert_cafe_match
+    BEFORE INSERT OR UPDATE ON public.special_leave_types
     FOR EACH ROW EXECUTE FUNCTION public.assert_cafe_match();
 
 DROP TRIGGER IF EXISTS trg_assert_cafe_match ON public.medical_claims;

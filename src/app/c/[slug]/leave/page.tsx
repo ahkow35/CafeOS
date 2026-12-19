@@ -12,6 +12,7 @@ import LeaveRequestCard from '@/components/LeaveRequestCard';
 import TelegramLinkButton from '@/components/TelegramLinkButton';
 import { BarChart3, Plus, Clock, History, Inbox, Receipt } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
+import { leaveTypeLabel } from '@/lib/workflows/labels';
 
 async function jsonOrError(res: Response): Promise<unknown> {
     if (!res.ok) {
@@ -65,7 +66,9 @@ export default function LeavePage() {
         const leaveType = requestToCancel.leave_type;
 
         if (!confirm(
-            `Cancel this leave request? Your ${daysToRestore} day${daysToRestore !== 1 ? 's' : ''} will be returned to your ${leaveType} leave balance.`
+            leaveType === 'special'
+                ? `Cancel this ${leaveTypeLabel(requestToCancel)} request? No leave balance is affected.`
+                : `Cancel this leave request? Your ${daysToRestore} day${daysToRestore !== 1 ? 's' : ''} will be returned to your ${leaveType} leave balance.`
         )) return;
 
         try {

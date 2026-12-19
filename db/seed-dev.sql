@@ -33,6 +33,11 @@ BEGIN
     VALUES ('second', 'Second Café', 'active')
     RETURNING id INTO second_cafe_id;
 
+    -- Every café starts with the two default Special Leave types.
+    INSERT INTO public.special_leave_types (cafe_id, name)
+    SELECT c, n FROM unnest(ARRAY[demo_cafe_id, second_cafe_id]) AS c
+    CROSS JOIN unnest(ARRAY['Compassionate', 'Hospitalisation']) AS n;
+
     -- ── People ───────────────────────────────────────────────────────────
     -- profiles.role is the legacy single-tenant column; kept in sync with
     -- each person's primary café role (cafe_memberships.role is what the app

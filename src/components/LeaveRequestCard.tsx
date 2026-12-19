@@ -1,9 +1,10 @@
 'use client';
 
-import { Palmtree, Stethoscope, Check, X, Trash2 } from 'lucide-react';
+import { Palmtree, Stethoscope, FileText, Check, X, Trash2 } from 'lucide-react';
 import { LeaveRequest } from '@/lib/database.types';
 import { openMedicalCert } from '@/lib/storageUtils';
 import StatusBadge from '@/components/StatusBadge';
+import { leaveTypeLabel } from '@/lib/workflows/labels';
 
 interface LeaveRequestCardProps {
     request: LeaveRequest;
@@ -56,10 +57,12 @@ export default function LeaveRequestCard({
                 <div className="leave-request-type">
                     {request.leave_type === 'annual' ? (
                         <Palmtree size={20} className="leave-type-icon" />
+                    ) : request.leave_type === 'special' ? (
+                        <FileText size={20} className="leave-type-icon" />
                     ) : (
                         <Stethoscope size={20} className="leave-type-icon" />
                     )}
-                    <span>{request.leave_type === 'annual' ? 'Annual Leave' : 'Medical Leave'}</span>
+                    <span>{leaveTypeLabel(request)}</span>
                     {request.is_retrospective && (
                         <span className="badge badge-neutral" style={{ fontSize: '0.65rem', marginLeft: '0.25rem' }}>
                             Retrospective

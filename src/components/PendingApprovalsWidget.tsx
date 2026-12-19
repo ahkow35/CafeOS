@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { LeaveRequest } from '@/lib/database.types';
 import { Check, X, Loader2 } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
+import { leaveTypeLabel } from '@/lib/workflows/labels';
 
 async function jsonOrError(res: Response): Promise<unknown> {
     if (!res.ok) {
@@ -73,7 +74,7 @@ export default function PendingApprovalsWidget({ userRole }: PendingApprovalsWid
     }, [loadPendingRequests]);
 
     const act = async (request: PendingRow, action: 'approve' | 'reject') => {
-        if (action === 'reject' && !confirm(`Are you sure you want to reject this ${request.leave_type} leave request?`)) {
+        if (action === 'reject' && !confirm(`Are you sure you want to reject this ${leaveTypeLabel(request)} request?`)) {
             return;
         }
         setActionLoading(request.id);
@@ -141,7 +142,7 @@ export default function PendingApprovalsWidget({ userRole }: PendingApprovalsWid
                                     {request.profile?.full_name || 'Unknown'}
                                 </div>
                                 <div style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)', marginBottom: '0.5rem' }}>
-                                    {request.leave_type} • {startDate} - {endDate}
+                                    {leaveTypeLabel(request)} • {startDate} - {endDate}
                                 </div>
                                 <div style={{
                                     fontSize: '0.85rem',

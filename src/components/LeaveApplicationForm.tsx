@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { useRouter, useSearchParams, useParams } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { Upload, FileText } from 'lucide-react';
@@ -25,10 +25,12 @@ export default function LeaveApplicationForm() {
     const endDateRef = useRef<HTMLInputElement>(null);
     const reasonRef = useRef<HTMLTextAreaElement>(null);
 
-    const [leaveType, setLeaveType] = useState<'annual' | 'medical'>(() => {
+    const [leaveType, setLeaveType] = useState<'annual' | 'medical' | 'special'>(() => {
         const t = searchParams.get('type');
-        return t === 'annual' || t === 'medical' ? t : 'annual';
+        return t === 'annual' || t === 'medical' || t === 'special' ? t : 'annual';
     });
+    const [specialTypes, setSpecialTypes] = useState<{ id: string; name: string }[] | null>(null);
+    const [specialTypeId, setSpecialTypeId] = useState('');
     const [startDate, setStartDate] = useState('');
     const [endDate, setEndDate] = useState('');
     const [reason, setReason] = useState('');
@@ -36,6 +38,21 @@ export default function LeaveApplicationForm() {
     const [error, setError] = useState('');
     const [submitting, setSubmitting] = useState(false);
     const [uploading, setUploading] = useState(false);
+
+    // The café's active special leave types, for the picker. Only fetched once special leave is chosen.
+    useEffect(() => {
+        if (leaveType !== 'special' || specialTypes !== null) return;
+        let cancelled = false;
+        (async () => {
+            try {
+                const data = await jsonOrError(await fetch('/api/special-leave-types')) as { types: { id: string; name: string }[] };
+                if (!cancelled) setSpecialTypes(data.types);
+            } catch {
+                if (!cancelled) { setSpecialTypes([]); setError('Could not load the special leave types. Please try again.'); }
+            }
+        })();
+        return () => { cancelled = true; };
+    }, [leaveType, specialTypes]);
 
     const calculateDays = () => {
         if (!startDate || !endDate) return 0;
@@ -52,9 +69,12 @@ export default function LeaveApplicationForm() {
     };
 
     const daysRequested = calculateDays();
+    // Special leave has no balance and no cap.
+    const hasBalance = leaveType !== 'special';
     const availableBalance = leaveType === 'annual'
         ? profile?.annual_leave_balance ?? 0
         : profile?.medical_leave_balance ?? 0;
+    const overBalance = hasBalance && daysRequested > availableBalance;
 
     const today = new Date().toISOString().split('T')[0];
     const currentYear = new Date().getFullYear();
@@ -86,7 +106,7 @@ export default function LeaveApplicationForm() {
             return;
         }
 
-        if (daysRequested > availableBalance) {
+        if (overBalance) {
             setError(
                 `Insufficient ${leaveType === 'annual' ? 'annual' : 'medical'} leave balance. ` +
                 `You requested ${daysRequested} day${daysRequested !== 1 ? 's' : ''} but only have ` +
@@ -106,15 +126,26 @@ export default function LeaveApplicationForm() {
             }
         }
 
+        if (leaveType === 'special') {
+            if (!specialTypeId) {
+                setError('Please choose a special leave type');
+                return;
+            }
+            if (!file) {
+                setError('Please upload a supporting document');
+                return;
+            }
+        }
+
         setSubmitting(true);
         let attachmentUrl: string | null = null;
 
-        if (leaveType === 'medical' && file) {
+        if ((leaveType === 'medical' || leaveType === 'special') && file) {
             setUploading(true);
             try {
                 const form = new FormData();
                 form.append('file', file);
-                const data = await jsonOrError(await fetch('/api/uploads/medical-cert', {
+                const data = await jsonOrError(await fetch(leaveType === 'special' ? '/api/uploads/special-leave' : '/api/uploads/medical-cert', {
                     method: 'POST',
                     body: form,
                 })) as { url: string };
@@ -139,6 +170,7 @@ export default function LeaveApplicationForm() {
                     end_date: endDate,
                     reason: leaveType === 'medical' ? reason : null,
                     attachment_url: attachmentUrl,
+                    special_leave_type_id: leaveType === 'special' ? specialTypeId : undefined,
                 }),
             }));
 
@@ -191,6 +223,21 @@ export default function LeaveApplicationForm() {
                                 <div className="stat-label">Medical Leave</div>
                                 <div className="text-muted mt-sm" style={{ fontSize: '0.75rem' }}>
                                     {profile?.medical_leave_balance} days left
+                                </div>
+                            </button>
+                            <button
+                                type="button"
+                                className="stat-card"
+                                onClick={() => setLeaveType('special')}
+                                style={{
+                                    cursor: 'pointer',
+                                    border: leaveType === 'special' ? 'var(--border-width) solid var(--color-primary)' : '2px solid transparent',
+                                    textAlign: 'center'
+                                }}
+                            >
+                                <div className="stat-label">Special Leave</div>
+                                <div className="text-muted mt-sm" style={{ fontSize: '0.75rem' }}>
+                                    No balance
                                 </div>
                             </button>
                         </div>
@@ -263,8 +310,39 @@ export default function LeaveApplicationForm() {
                         </section>
                     )}
 
-                    {leaveType === 'medical' && (
+                    {leaveType === 'special' && (
                         <section className="section animate-in">
+                            <div className="form-group">
+                                <label htmlFor="specialType" className="form-label">
+                                    Type of Special Leave <span className="text-danger">*</span>
+                                </label>
+                                {specialTypes !== null && specialTypes.length === 0 ? (
+                                    <p className="text-muted" style={{ fontSize: '0.875rem' }}>
+                                        Your café has no special leave types yet. Ask the owner to add one.
+                                    </p>
+                                ) : (
+                                    <select
+                                        id="specialType"
+                                        className="form-input form-select"
+                                        value={specialTypeId}
+                                        onChange={(e) => setSpecialTypeId(e.target.value)}
+                                        disabled={specialTypes === null}
+                                        style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}
+                                        required
+                                    >
+                                        <option value="">{specialTypes === null ? 'Loading…' : 'Choose a type'}</option>
+                                        {(specialTypes ?? []).map((t) => (
+                                            <option key={t.id} value={t.id}>{t.name}</option>
+                                        ))}
+                                    </select>
+                                )}
+                            </div>
+                        </section>
+                    )}
+
+                    {(leaveType === 'medical' || leaveType === 'special') && (
+                        <section className="section animate-in">
+                            {leaveType === 'medical' && (
                             <div className="form-group">
                                 <label className="form-label">
                                     Reason for Leave <span className="text-danger">*</span>
@@ -280,10 +358,11 @@ export default function LeaveApplicationForm() {
                                     style={{ resize: 'none', width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}
                                 />
                             </div>
+                            )}
 
                             <div className="form-group">
                                 <label className="form-label">
-                                    Medical Certificate (MC) <span className="text-danger">*</span>
+                                    {leaveType === 'special' ? 'Supporting Document' : 'Medical Certificate (MC)'} <span className="text-danger">*</span>
                                 </label>
                                 <div className="file-upload-wrapper" style={{ position: 'relative' }}>
                                     <input
@@ -324,7 +403,7 @@ export default function LeaveApplicationForm() {
                                         ) : (
                                             <>
                                                 <Upload size={20} />
-                                                <span>Upload MC (PDF/Image)</span>
+                                                <span>{leaveType === 'special' ? 'Upload document (PDF/Image)' : 'Upload MC (PDF/Image)'}</span>
                                             </>
                                         )}
                                     </div>
@@ -343,14 +422,14 @@ export default function LeaveApplicationForm() {
                                     <div>
                                         <div className="card-title">Request Summary</div>
                                         <div className="card-subtitle">
-                                            {leaveType === 'annual' ? 'Annual' : 'Medical'} Leave
+                                            {leaveType === 'annual' ? 'Annual' : leaveType === 'medical' ? 'Medical' : 'Special'} Leave
                                         </div>
                                     </div>
                                 </div>
                                 <div className="leave-days">
                                     {daysRequested} <span>day{daysRequested !== 1 ? 's' : ''}</span>
                                 </div>
-                                {daysRequested > availableBalance && (
+                                {overBalance && (
                                     <div className="form-error mt-md">
                                         You only have {availableBalance} day{availableBalance !== 1 ? 's' : ''} left but requested {daysRequested}. Please shorten your dates.
                                     </div>
@@ -369,8 +448,8 @@ export default function LeaveApplicationForm() {
                         <button
                             type="submit"
                             className="btn btn-primary btn-block btn-lg"
-                            disabled={submitting || daysRequested === 0 || daysRequested > availableBalance}
-                            title={daysRequested > availableBalance ? `Insufficient balance (${availableBalance} days available)` : undefined}
+                            disabled={submitting || daysRequested === 0 || overBalance}
+                            title={overBalance ? `Insufficient balance (${availableBalance} days available)` : undefined}
                         >
                             {submitting ? (uploading ? 'Uploading Proof...' : 'Submitting...') : 'Submit Request'}
                         </button>

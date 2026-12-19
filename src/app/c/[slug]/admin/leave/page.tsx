@@ -11,6 +11,7 @@ import DecisionTicket from '@/components/DecisionTicket';
 import { CheckCircle, ArrowLeft, Trash2 } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
 import { leaveActionsFor } from '@/lib/workflows/leave';
+import { leaveTypeLabel } from '@/lib/workflows/labels';
 
 type ProfileMini = Pick<
     User,
@@ -113,7 +114,9 @@ export default function AdminLeavePage() {
 
     const handleDelete = async (request: LeaveRequestWithProfile) => {
         const ownerName = request.profile?.full_name || 'the employee';
-        const confirmMessage = `Delete this pending request? ${request.days_requested} day${request.days_requested !== 1 ? 's' : ''} will be returned to ${ownerName}'s ${request.leave_type} leave balance.`;
+        const confirmMessage = request.leave_type === 'special'
+            ? `Delete this pending ${leaveTypeLabel(request)} request? No leave balance is affected.`
+            : `Delete this pending request? ${request.days_requested} day${request.days_requested !== 1 ? 's' : ''} will be returned to ${ownerName}'s ${request.leave_type} leave balance.`;
         if (!confirm(confirmMessage)) return;
 
         setProcessing(request.id);

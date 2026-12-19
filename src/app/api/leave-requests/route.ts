@@ -16,12 +16,13 @@ import {
   allLeave,
   type LeaveRow,
   type JoinedLeaveRow,
+  type LeaveType,
 } from '@/lib/leaveBalance';
+import { findSpecialLeaveType, isUuid } from '@/lib/specialLeave';
 
 export const runtime = 'nodejs';
 
-const LEAVE_TYPES = ['annual', 'medical'] as const;
-type LeaveType = (typeof LEAVE_TYPES)[number];
+const LEAVE_TYPES = ['annual', 'medical', 'special'] as const;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
@@ -36,7 +37,7 @@ function gateAttachment<T extends { id: string; attachment_url: string | null }>
 
 function parseLeaveType(input: unknown): LeaveType {
   if (typeof input !== 'string' || !LEAVE_TYPES.includes(input as LeaveType)) {
-    throw new ValidationError('leave_type must be "annual" or "medical"');
+    throw new ValidationError('leave_type must be "annual", "medical" or "special"');
   }
   return input as LeaveType;
 }
@@ -74,14 +75,16 @@ export async function GET(req: Request) {
 
     if (scope === 'mine') {
       const { rows } = await sql<LeaveRow>`
-        SELECT id, user_id, leave_type, start_date, end_date, days_requested,
-               reason, attachment_url, is_retrospective, status,
-               manager_action_by, manager_action_at, owner_action_by, owner_action_at,
-               created_at, updated_at
-          FROM leave_requests
-         WHERE user_id = ${ctx.userId}
-           AND cafe_id = ${ctx.cafeId}
-         ORDER BY created_at DESC
+        SELECT lr.id, lr.user_id, lr.leave_type, lr.start_date, lr.end_date, lr.days_requested,
+               lr.reason, lr.attachment_url, lr.is_retrospective, lr.status,
+               lr.manager_action_by, lr.manager_action_at, lr.owner_action_by, lr.owner_action_at,
+               lr.created_at, lr.updated_at,
+               lr.special_leave_type_id, slt.name AS special_leave_type_name
+          FROM leave_requests lr
+          LEFT JOIN special_leave_types slt ON slt.id = lr.special_leave_type_id AND slt.cafe_id = lr.cafe_id
+         WHERE lr.user_id = ${ctx.userId}
+           AND lr.cafe_id = ${ctx.cafeId}
+         ORDER BY lr.created_at DESC
       `;
       return NextResponse.json({ requests: rows.map(gateAttachment) });
     }
@@ -158,11 +161,12 @@ export async function GET(req: Request) {
 
 /**
  * POST /api/leave-requests
- * Body: { leave_type, start_date, end_date, reason?, attachment_url? }
+ * Body: { leave_type, start_date, end_date, reason?, attachment_url?, special_leave_type_id? }
  * Behaviour:
  *  - Computes days_requested server-side.
  *  - Checks for overlap against caller's existing pending/approved requests.
- *  - Deducts caller's balance atomically with the insert.
+ *  - Deducts caller's balance atomically with the insert (annual and medical only).
+ *  - Special leave: needs an active type of this café and a supporting document; no balance is read or changed.
  *  - Initial status: staff -> pending_manager, manager -> pending_owner, owner -> approved.
  */
 export async function POST(req: Request) {
@@ -193,10 +197,24 @@ export async function POST(req: Request) {
       throw new ValidationError('Medical certificate attachment required for medical leave');
     }
 
+    if (leave_type === 'special' && !attachment_url) {
+      throw new ValidationError('Supporting document required for special leave');
+    }
+
+    // Special leave must name one of this café's types; any other kind must not.
+    let specialTypeId: string | null = null;
+    if (leave_type === 'special') {
+      if (!isUuid(body.special_leave_type_id)) throw new ValidationError('Choose a special leave type');
+      specialTypeId = body.special_leave_type_id;
+    } else if (body.special_leave_type_id != null) {
+      throw new ValidationError('special_leave_type_id is only for special leave');
+    }
+
     // Validate ANY supplied attachment (not just medical) is https, on our Blob
-    // host, and inside this user's own cert path. Blocks SSRF, cross-user blobs,
-    // and arbitrary external URLs before the value is ever stored.
-    if (attachment_url && !isValidOwnAttachmentUrl('medical-cert', attachment_url, ctx.cafeId, ctx.userId)) {
+    // host, and inside this user's own path for the kind. Blocks SSRF, cross-user
+    // blobs, and arbitrary external URLs before the value is ever stored.
+    const attachmentKind = leave_type === 'special' ? 'special-leave-doc' : 'medical-cert';
+    if (attachment_url && !isValidOwnAttachmentUrl(attachmentKind, attachment_url, ctx.cafeId, ctx.userId)) {
       throw new ValidationError('Invalid attachment URL');
     }
 
@@ -217,11 +235,22 @@ export async function POST(req: Request) {
       if (balRows.length === 0) throw new AuthError('unauthorized', 'Membership not found');
       const balRow = balRows[0];
 
+      // Special leave has no balance: nothing to check here and nothing to take off below.
       const currentBalance = balanceFor(balRow, leave_type);
-      if (days > currentBalance) {
+      if (currentBalance !== null && days > currentBalance) {
         throw new ValidationError(
           `Insufficient ${leave_type} leave balance. Requested ${days}, available ${currentBalance}.`,
         );
+      }
+
+      // The type is looked up by id AND café inside the transaction, so another café's type
+      // and a type that does not exist both come back empty; a retired type cannot be picked.
+      let specialTypeName: string | null = null;
+      if (specialTypeId !== null) {
+        const type = await findSpecialLeaveType(tx, ctx.cafeId, specialTypeId);
+        if (!type) throw new ValidationError('Unknown special leave type');
+        if (!type.active) throw new ValidationError('This special leave type has been retired');
+        specialTypeName = type.name;
       }
 
       // Overlap check — serialized by the FOR UPDATE lock.
@@ -249,17 +278,21 @@ export async function POST(req: Request) {
         `INSERT INTO leave_requests
             (cafe_id, user_id, leave_type, start_date, end_date, days_requested,
              reason, attachment_url, is_retrospective, status,
-             owner_action_by, owner_action_at)
+             owner_action_by, owner_action_at, special_leave_type_id)
           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
                   CASE WHEN $10 = 'approved' THEN $2::uuid ELSE NULL END,
-                  CASE WHEN $10 = 'approved' THEN NOW() ELSE NULL END)
+                  CASE WHEN $10 = 'approved' THEN NOW() ELSE NULL END,
+                  $11)
           RETURNING id, user_id, leave_type, start_date, end_date, days_requested,
                     reason, attachment_url, is_retrospective, status,
                     manager_action_by, manager_action_at, owner_action_by, owner_action_at,
-                    created_at, updated_at`,
-        [ctx.cafeId, ctx.userId, leave_type, start_date, end_date, days, reason, attachment_url, is_retrospective, initialStatus],
+                    created_at, updated_at, special_leave_type_id`,
+        [ctx.cafeId, ctx.userId, leave_type, start_date, end_date, days, reason, attachment_url, is_retrospective, initialStatus, specialTypeId],
       );
-      return { created: insert.rows[0], requesterName: balRow.full_name };
+      return {
+        created: { ...insert.rows[0], special_leave_type_name: specialTypeName },
+        requesterName: balRow.full_name,
+      };
     });
 
     if (created.status !== 'approved') {
