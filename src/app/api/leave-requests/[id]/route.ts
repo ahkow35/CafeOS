@@ -5,7 +5,7 @@ import { ValidationError } from '@/lib/validators';
 import { decideLeaveDelete, decideLeaveMove, type LeaveStatus } from '@/lib/workflows/leave';
 import { deleteAttachment } from '@/lib/storage';
 import { notifyLeaveDecision } from '@/lib/notifications';
-import { refundLeave, refundDeletedLeave, type LeaveType } from '@/lib/leaveBalance';
+import { lockLeaveWrite, LeaveUnavailableError, ActorChangedError, type LeaveType } from '@/lib/leaveBalance';
 
 export const runtime = 'nodejs';
 
@@ -52,7 +52,7 @@ function deleteRefusal(reason: 'not_permitted_decided' | 'not_permitted'): AuthE
  * PATCH /api/leave-requests/[id]
  * Body: { action: 'approve' | 'reject' }
  *  - approve: manager -> escalate to owner; owner -> final approve
- *  - reject : restores caller's-target balance, sets rejected with manager OR owner attribution
+ *  - reject : sets rejected with manager OR owner attribution; the days are free again with no refund step (Remaining is derived from the active requests)
  */
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -96,9 +96,12 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       'id, user_id, leave_type, start_date, end_date, days_requested, status, attachment_url';
 
     const updated = await withTenantTx(ctx, async (tx) => {
+      // Lock order (see leaveBalance.ts): café, then the acting user's and the requester's membership rows in
+      // id order, then the request row. The actor's role is re-checked after the locks.
+      await lockLeaveWrite(tx, ctx.cafeId, [ctx.userId, row.user_id], { userId: ctx.userId, role: ctx.role });
       // Lock the row and re-read its status inside the transaction. Two concurrent
       // reject/approve requests serialize here: the second blocks until the first
-      // commits, then sees the already-decided status and bails — no double refund.
+      // commits, then sees the already-decided status and bails.
       const lock = await tx.query<{ status: LeaveRow['status'] }>(
         `SELECT status FROM leave_requests WHERE id = $1 AND cafe_id = $2 FOR UPDATE`,
         [id, ctx.cafeId],
@@ -140,7 +143,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         return r.rows[0];
       }
 
-      // reject: transition the row FIRST; only refund if this request owns the transition.
+      // reject: the days come back by themselves (Remaining counts only pending and approved requests).
       const isOwner = ctx.role === 'owner';
       const r = await tx.query<LeaveRow>(
         isOwner
@@ -158,10 +161,6 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       );
       const rejected = r.rows[0];
       if (!rejected) throw new RequestConflictError('Request already decided');
-
-      // The status transition is ours — now restore the café-scoped balance exactly once.
-      // Special leave never took anything off a balance, so it gives nothing back; an unknown kind throws.
-      await refundLeave(tx, row.leave_type, row.days_requested, row.user_id, ctx.cafeId);
       return rejected;
     });
 
@@ -192,7 +191,8 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     return NextResponse.json({ request });
   } catch (e) {
     if (e instanceof ValidationError) return NextResponse.json({ error: e.message }, { status: 400 });
-    if (e instanceof RequestConflictError) return NextResponse.json({ error: e.message }, { status: 409 });
+    if (e instanceof RequestConflictError || e instanceof ActorChangedError) return NextResponse.json({ error: e.message }, { status: 409 });
+    if (e instanceof LeaveUnavailableError) return NextResponse.json({ error: e.message }, { status: 503 });
     if (e instanceof AuthError) {
       const status = e.code === 'unauthorized' ? 401 : 403;
       return NextResponse.json({ error: e.message }, { status });
@@ -204,10 +204,10 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
 /**
  * DELETE /api/leave-requests/[id]
- *  - Owner of the request may cancel while still pending → restores balance.
- *  - Owner role may delete any pending request → restores balance (admin cancellation).
- *  - Owner role may delete an approved record (purge history) → restores balance.
- *  - Owner role may delete a rejected record (purge history) → no balance change (already restored at rejection).
+ *  - Owner of the request may cancel while still pending → the days are free again (nothing to refund: Remaining is derived).
+ *  - Owner role may delete any pending request → same (admin cancellation).
+ *  - Owner role may delete an approved record (purge history) → same.
+ *  - Owner role may delete a rejected record (purge history) → no change (it no longer counted).
  *  - Deletes attachment from blob storage best-effort.
  */
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -225,15 +225,11 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
     if (!removal.ok) throw deleteRefusal(removal.reason);
 
     await withTenantTx(ctx, async (tx) => {
-      // Lock + re-read status inside the tx so concurrent deletes can't both refund.
-      const lock = await tx.query<{
-        status: LeaveRow['status'];
-        leave_type: LeaveRow['leave_type'];
-        days_requested: number;
-        user_id: string;
-      }>(
-        `SELECT status, leave_type, days_requested, user_id
-           FROM leave_requests WHERE id = $1 AND cafe_id = $2 FOR UPDATE`,
+      // Lock order (see leaveBalance.ts): café, the acting user's and the requester's membership rows, then the request row.
+      await lockLeaveWrite(tx, ctx.cafeId, [ctx.userId, row.user_id], { userId: ctx.userId, role: ctx.role });
+      // Lock + re-read status inside the tx so concurrent deletes serialize.
+      const lock = await tx.query<{ status: LeaveRow['status']; user_id: string }>(
+        `SELECT status, user_id FROM leave_requests WHERE id = $1 AND cafe_id = $2 FOR UPDATE`,
         [id, ctx.cafeId],
       );
       const cur = lock.rows[0];
@@ -242,17 +238,8 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
       const recheck = decideLeaveDelete(cur.status, { role: ctx.role, isRowOwner: cur.user_id === ctx.userId });
       if (!recheck.ok) throw deleteRefusal(recheck.reason);
 
-      // Special leave never took anything off a balance, so deleting it gives nothing back (the
-      // refund functions skip it); an unknown kind throws and the delete rolls back.
-      const refundsBalance =
-        cur.status === 'pending_manager' ||
-        cur.status === 'pending_owner' ||
-        cur.status === 'approved';
-
-      const del = await tx.query(`DELETE FROM leave_requests WHERE id = $1 AND cafe_id = $2`, [id, ctx.cafeId]);
-      if (del.rowCount === 1 && refundsBalance) {
-        await refundDeletedLeave(tx, cur.leave_type, cur.days_requested, cur.user_id, ctx.cafeId);
-      }
+      // Nothing to give back: the days a request held are counted from the request rows themselves.
+      await tx.query(`DELETE FROM leave_requests WHERE id = $1 AND cafe_id = $2`, [id, ctx.cafeId]);
     });
 
     if (row.attachment_url) {
@@ -263,7 +250,8 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
 
     return NextResponse.json({ ok: true });
   } catch (e) {
-    if (e instanceof RequestConflictError) return NextResponse.json({ error: e.message }, { status: 409 });
+    if (e instanceof RequestConflictError || e instanceof ActorChangedError) return NextResponse.json({ error: e.message }, { status: 409 });
+    if (e instanceof LeaveUnavailableError) return NextResponse.json({ error: e.message }, { status: 503 });
     if (e instanceof AuthError) {
       const status = e.code === 'unauthorized' ? 401 : 403;
       return NextResponse.json({ error: e.message }, { status });

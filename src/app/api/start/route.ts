@@ -6,6 +6,7 @@ import { parseE164, parseFullName, parseCafeName, parseEmail, slugifyName, Valid
 import { hashPin } from '@/lib/auth';
 import { notifyCafeSignup } from '@/lib/notifications';
 import { seedDefaultSpecialLeaveTypes } from '@/lib/specialLeave';
+import { todayInSingapore } from '@/lib/dateUtils';
 
 export const runtime = 'nodejs';
 
@@ -99,9 +100,9 @@ export async function POST(req: Request): Promise<Response> {
             [slug, cafeName, profileId],
           );
           await tx.query(
-            `INSERT INTO cafe_memberships (cafe_id, user_id, role, status)
-             VALUES ($1, $2, 'owner', 'pending')`,
-            [cafeRows[0].id, profileId],
+            `INSERT INTO cafe_memberships (cafe_id, user_id, role, status, start_date)
+             VALUES ($1, $2, 'owner', 'pending', $3)`,
+            [cafeRows[0].id, profileId, todayInSingapore()],
           );
           // The café starts with the default Special Leave types, in the same transaction.
           await seedDefaultSpecialLeaveTypes(tx, cafeRows[0].id);

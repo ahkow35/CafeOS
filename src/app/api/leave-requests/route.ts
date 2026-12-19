@@ -6,9 +6,10 @@ import { notifyLeaveSubmitted } from '@/lib/notifications';
 import { isValidOwnAttachmentUrl } from '@/lib/storage';
 import { todayInSingapore } from '@/lib/dateUtils';
 import {
-  lockMembershipForLeave,
-  balanceFor,
-  debitLeave,
+  lockLeaveWrite,
+  placeLeave,
+  LeaveUnavailableError,
+  ActorChangedError,
   pendingLeaveForOwner,
   pendingLeaveForManager,
   historyLeaveForOwner,
@@ -103,8 +104,6 @@ export async function GET(req: Request) {
             full_name: r.profile_full_name,
             phone_e164: r.profile_phone_e164,
             role: r.profile_role,
-            annual_leave_balance: r.profile_annual_balance,
-            medical_leave_balance: r.profile_medical_balance,
           },
         })),
       });
@@ -122,8 +121,6 @@ export async function GET(req: Request) {
             full_name: r.profile_full_name,
             phone_e164: r.profile_phone_e164,
             role: r.profile_role,
-            annual_leave_balance: r.profile_annual_balance,
-            medical_leave_balance: r.profile_medical_balance,
           },
         })),
       });
@@ -140,8 +137,6 @@ export async function GET(req: Request) {
             full_name: r.profile_full_name,
             phone_e164: r.profile_phone_e164,
             role: r.profile_role,
-            annual_leave_balance: r.profile_annual_balance,
-            medical_leave_balance: r.profile_medical_balance,
           },
         })),
       });
@@ -165,7 +160,7 @@ export async function GET(req: Request) {
  * Behaviour:
  *  - Computes days_requested server-side.
  *  - Checks for overlap against caller's existing pending/approved requests.
- *  - Deducts caller's balance atomically with the insert (annual and medical only).
+ *  - Checks the balance (own year plus carried days, annual and medical only) and stores counted_year and carried_days with the insert.
  *  - Special leave: needs an active type of this café and a supporting document; no balance is read or changed.
  *  - Initial status: staff -> pending_manager, manager -> pending_owner, owner -> approved.
  */
@@ -218,30 +213,27 @@ export async function POST(req: Request) {
       throw new ValidationError('Invalid attachment URL');
     }
 
-    // "Today" must be evaluated in Singapore time, not UTC — before 08:00 SGT the
-    // UTC date is still yesterday, which would mis-flag same-day leave as retrospective.
-    const today = todayInSingapore();
-    const is_retrospective = start_date < today;
-
     const initialStatus =
       ctx.role === 'owner' ? 'approved' :
       ctx.role === 'manager' ? 'pending_owner' : 'pending_manager';
 
-    // All checks run inside the transaction with a FOR UPDATE lock on the caller's
-    // membership row (café-scoped balances live there now). This serializes
-    // concurrent submissions for the same user, preventing overdraw and overlaps.
+    // All checks run inside the transaction, in the fixed lock order (see leaveBalance.ts): the café row
+    // (shared), then the caller's membership row (FOR UPDATE). That serializes concurrent submissions for the
+    // same user (no overdraw, no double-spent carried days) and makes a café rule change wait for us.
     const { created, requesterName } = await withTenantTx(ctx, async (tx) => {
-      const { rows: balRows } = await lockMembershipForLeave(tx, ctx.userId, ctx.cafeId);
-      if (balRows.length === 0) throw new AuthError('unauthorized', 'Membership not found');
-      const balRow = balRows[0];
+      const members = await lockLeaveWrite(tx, ctx.cafeId, [ctx.userId], { userId: ctx.userId, role: ctx.role });
+      const member = members.get(ctx.userId);
+      if (!member) throw new AuthError('unauthorized', 'Membership not found');
 
-      // Special leave has no balance: nothing to check here and nothing to take off below.
-      const currentBalance = balanceFor(balRow, leave_type);
-      if (currentBalance !== null && days > currentBalance) {
-        throw new ValidationError(
-          `Insufficient ${leave_type} leave balance. Requested ${days}, available ${currentBalance}.`,
-        );
-      }
+      // One clock reading, right after the locks. It must be Singapore time, not UTC — before 08:00 SGT the
+      // UTC date is still yesterday, which would mis-flag same-day leave as retrospective.
+      const today = todayInSingapore();
+      const is_retrospective = start_date < today;
+
+      // Date range, balance and carried days (annual and medical); special leave has no balance.
+      const placement = await placeLeave(tx, {
+        cafeId: ctx.cafeId, member, leaveType: leave_type, startDate: start_date, endDate: end_date, days, today,
+      });
 
       // The type is looked up by id AND café inside the transaction, so another café's type
       // and a type that does not exist both come back empty; a retired type cannot be picked.
@@ -272,26 +264,25 @@ export async function POST(req: Request) {
         );
       }
 
-      await debitLeave(tx, leave_type, days, ctx.userId, ctx.cafeId);
-
       const insert = await tx.query<LeaveRow>(
         `INSERT INTO leave_requests
             (cafe_id, user_id, leave_type, start_date, end_date, days_requested,
              reason, attachment_url, is_retrospective, status,
-             owner_action_by, owner_action_at, special_leave_type_id)
+             owner_action_by, owner_action_at, special_leave_type_id, counted_year, carried_days)
           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
                   CASE WHEN $10 = 'approved' THEN $2::uuid ELSE NULL END,
                   CASE WHEN $10 = 'approved' THEN NOW() ELSE NULL END,
-                  $11)
+                  $11, $12, $13)
           RETURNING id, user_id, leave_type, start_date, end_date, days_requested,
                     reason, attachment_url, is_retrospective, status,
                     manager_action_by, manager_action_at, owner_action_by, owner_action_at,
-                    created_at, updated_at, special_leave_type_id`,
-        [ctx.cafeId, ctx.userId, leave_type, start_date, end_date, days, reason, attachment_url, is_retrospective, initialStatus, specialTypeId],
+                    created_at, updated_at, special_leave_type_id, counted_year, carried_days`,
+        [ctx.cafeId, ctx.userId, leave_type, start_date, end_date, days, reason, attachment_url, is_retrospective, initialStatus, specialTypeId,
+         placement.countedYear, placement.carriedDays],
       );
       return {
         created: { ...insert.rows[0], special_leave_type_name: specialTypeName },
-        requesterName: balRow.full_name,
+        requesterName: member.fullName,
       };
     });
 
@@ -320,6 +311,8 @@ export async function POST(req: Request) {
       const status = e.code === 'unauthorized' ? 401 : 403;
       return NextResponse.json({ error: e.message }, { status });
     }
+    if (e instanceof LeaveUnavailableError) return NextResponse.json({ error: e.message }, { status: 503 });
+    if (e instanceof ActorChangedError) return NextResponse.json({ error: e.message }, { status: 409 });
     console.error('leave-requests POST error', e);
     return NextResponse.json({ error: 'Failed to create leave request' }, { status: 500 });
   }
