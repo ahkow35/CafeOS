@@ -5,7 +5,7 @@ import { ValidationError } from '@/lib/validators';
 import { decideLeaveDelete, decideLeaveMove, type LeaveStatus } from '@/lib/workflows/leave';
 import { deleteAttachment } from '@/lib/storage';
 import { notifyLeaveDecision } from '@/lib/notifications';
-import { refundLeave, refundDeletedLeave } from '@/lib/leaveBalance';
+import { refundLeave, refundDeletedLeave, type LeaveType } from '@/lib/leaveBalance';
 
 export const runtime = 'nodejs';
 
@@ -22,7 +22,7 @@ class RequestConflictError extends Error {
 interface LeaveRow {
   id: string;
   user_id: string;
-  leave_type: 'annual' | 'medical';
+  leave_type: LeaveType;
   start_date: string;
   end_date: string;
   days_requested: number;
@@ -160,6 +160,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       if (!rejected) throw new RequestConflictError('Request already decided');
 
       // The status transition is ours — now restore the café-scoped balance exactly once.
+      // Special leave never took anything off a balance, so it gives nothing back; an unknown kind throws.
       await refundLeave(tx, row.leave_type, row.days_requested, row.user_id, ctx.cafeId);
       return rejected;
     });
@@ -241,6 +242,8 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
       const recheck = decideLeaveDelete(cur.status, { role: ctx.role, isRowOwner: cur.user_id === ctx.userId });
       if (!recheck.ok) throw deleteRefusal(recheck.reason);
 
+      // Special leave never took anything off a balance, so deleting it gives nothing back (the
+      // refund functions skip it); an unknown kind throws and the delete rolls back.
       const refundsBalance =
         cur.status === 'pending_manager' ||
         cur.status === 'pending_owner' ||

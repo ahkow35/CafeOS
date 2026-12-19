@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   balanceFor, debitLeave, refundLeave, refundDeletedLeave, lockMembershipForLeave, setBalance,
+  UnknownLeaveTypeError,
 } from '../src/lib/leaveBalance';
 
 function fakeTx() {
@@ -15,23 +16,39 @@ function fakeTx() {
   };
 }
 
-test('balanceFor reads annual for annual and medical for anything else', () => {
+test('balanceFor reads annual for annual, medical for medical, nothing for special, and refuses anything else', () => {
   const row = { full_name: 'A', annual_leave_balance: 7, medical_leave_balance: 3 };
   assert.equal(balanceFor(row, 'annual'), 7);
   assert.equal(balanceFor(row, 'medical'), 3);
-  assert.equal(balanceFor(row, 'other'), 3);
+  assert.equal(balanceFor(row, 'special'), null);
+  assert.throws(() => balanceFor(row, 'other'), UnknownLeaveTypeError);
 });
 
 test('debit and refund pick the column by leave type and keep the parameter order', async () => {
   const tx = fakeTx();
   await debitLeave(tx, 'annual', 2, 'u1', 'c1');
   await refundLeave(tx, 'medical', 1, 'u2', 'c2');
-  await refundLeave(tx, 'weird', 1, 'u2', 'c2');
   assert.match(tx.calls[0].text, /SET annual_leave_balance = annual_leave_balance - \$1/);
   assert.deepEqual(tx.calls[0].params, [2, 'u1', 'c1']);
   assert.match(tx.calls[1].text, /SET medical_leave_balance = medical_leave_balance \+ \$1/);
   assert.deepEqual(tx.calls[1].params, [1, 'u2', 'c2']);
-  assert.match(tx.calls[2].text, /SET medical_leave_balance = medical_leave_balance \+ \$1/);
+  assert.equal(tx.calls.length, 2);
+});
+
+test('special leave never reads or writes a balance, on submit, reject, cancel or delete', async () => {
+  const tx = fakeTx();
+  await debitLeave(tx, 'special', 3, 'u1', 'c1');
+  await refundLeave(tx, 'special', 3, 'u1', 'c1');
+  await refundDeletedLeave(tx, 'special', 3, 'u1', 'c1');
+  assert.deepEqual(tx.calls, []);
+});
+
+test('an unknown leave type is refused everywhere, never treated as medical, and runs no SQL', async () => {
+  const tx = fakeTx();
+  await assert.rejects(debitLeave(tx, 'weird', 1, 'u1', 'c1'), UnknownLeaveTypeError);
+  await assert.rejects(refundLeave(tx, 'weird', 1, 'u1', 'c1'), UnknownLeaveTypeError);
+  await assert.rejects(refundDeletedLeave(tx, 'weird', 1, 'u1', 'c1'), UnknownLeaveTypeError);
+  assert.deepEqual(tx.calls, []);
 });
 
 test('lockMembershipForLeave locks the membership row', async () => {

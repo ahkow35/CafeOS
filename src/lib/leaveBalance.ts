@@ -4,6 +4,7 @@
  * The SQL here was moved out of the API routes unchanged.
  */
 import { sql } from '@/lib/db';
+import { todayInSingapore } from '@/lib/dateUtils';
 import type { LeaveStatus } from '@/lib/workflows/leave';
 
 /** Anything with a pg-style query method: a transaction client from withTenantTx. */
@@ -14,10 +15,16 @@ export interface BalanceClient {
   ): Promise<{ rows: T[]; rowCount: number | null }>;
 }
 
+/** The kinds of leave a request can be. 'special' draws on no balance. */
+export type LeaveType = 'annual' | 'medical' | 'special';
+
 export interface LeaveRow {
   id: string;
   user_id: string;
-  leave_type: 'annual' | 'medical';
+  leave_type: LeaveType;
+  special_leave_type_id: string | null;
+  /** Name of the special leave type (also when it has since been retired); null for other kinds. */
+  special_leave_type_name: string | null;
   start_date: string;
   end_date: string;
   days_requested: number;
@@ -47,9 +54,22 @@ export interface MembershipBalanceRow {
   medical_leave_balance: number;
 }
 
-/** The column a leave type is paid from. Any type other than 'annual' is treated as medical. */
-function balanceColumn(leaveType: string): 'annual_leave_balance' | 'medical_leave_balance' {
-  return leaveType === 'annual' ? 'annual_leave_balance' : 'medical_leave_balance';
+/** Raised for a leave type this module does not know. It is never guessed to be medical. */
+export class UnknownLeaveTypeError extends Error {
+  constructor(leaveType: string) {
+    super(`Unknown leave type "${leaveType}"`);
+    this.name = 'UnknownLeaveTypeError';
+  }
+}
+
+/** The column a leave type is paid from, or null for special leave, which has no balance. */
+function balanceColumn(leaveType: string): 'annual_leave_balance' | 'medical_leave_balance' | null {
+  switch (leaveType) {
+    case 'annual': return 'annual_leave_balance';
+    case 'medical': return 'medical_leave_balance';
+    case 'special': return null;
+    default: throw new UnknownLeaveTypeError(leaveType);
+  }
 }
 
 /** Locks the caller's membership row (serialises concurrent submissions) and reads their balances. */
@@ -64,16 +84,16 @@ export async function lockMembershipForLeave(tx: BalanceClient, userId: string, 
   );
 }
 
-/** The balance a leave type draws on, from a row returned by lockMembershipForLeave. */
-export function balanceFor(row: MembershipBalanceRow, leaveType: string): number {
-  return leaveType === 'annual'
-    ? row.annual_leave_balance
-    : row.medical_leave_balance;
+/** The balance a leave type draws on, from a row returned by lockMembershipForLeave; null for special leave. */
+export function balanceFor(row: MembershipBalanceRow, leaveType: string): number | null {
+  const col = balanceColumn(leaveType);
+  return col === null ? null : row[col];
 }
 
-/** Takes days off the balance for a new request. */
+/** Takes days off the balance for a new request. Special leave has none, so it changes nothing. */
 export async function debitLeave(tx: BalanceClient, leaveType: string, days: number, userId: string, cafeId: string) {
   const balanceCol = balanceColumn(leaveType);
+  if (balanceCol === null) return;
   await tx.query(
     `UPDATE cafe_memberships SET ${balanceCol} = ${balanceCol} - $1
           WHERE user_id = $2 AND cafe_id = $3`,
@@ -81,9 +101,10 @@ export async function debitLeave(tx: BalanceClient, leaveType: string, days: num
   );
 }
 
-/** Puts days back on the balance (rejected or deleted request). */
+/** Puts days back on the balance (rejected or deleted request). Special leave has none, so it changes nothing. */
 export async function refundLeave(tx: BalanceClient, leaveType: string, days: number, userId: string, cafeId: string) {
   const balanceCol = balanceColumn(leaveType);
+  if (balanceCol === null) return;
   await tx.query(
     `UPDATE cafe_memberships SET ${balanceCol} = ${balanceCol} + $1
           WHERE user_id = $2 AND cafe_id = $3`,
@@ -94,6 +115,7 @@ export async function refundLeave(tx: BalanceClient, leaveType: string, days: nu
 /** Puts days back when a request is deleted. Same statement as refundLeave, kept with its original whitespace. */
 export async function refundDeletedLeave(tx: BalanceClient, leaveType: string, days: number, userId: string, cafeId: string) {
   const balanceCol = balanceColumn(leaveType);
+  if (balanceCol === null) return;
   await tx.query(
     `UPDATE cafe_memberships SET ${balanceCol} = ${balanceCol} + $1
             WHERE user_id = $2 AND cafe_id = $3`,
@@ -143,6 +165,7 @@ export async function pendingLeaveForOwner(cafeId: string) {
                    lr.days_requested, lr.reason, lr.attachment_url, lr.is_retrospective,
                    lr.status, lr.manager_action_by, lr.manager_action_at,
                    lr.owner_action_by, lr.owner_action_at, lr.created_at, lr.updated_at,
+                   lr.special_leave_type_id, slt.name AS special_leave_type_name,
                    p.full_name AS profile_full_name, p.phone_e164 AS profile_phone_e164,
                    m.role AS profile_role,
                    m.annual_leave_balance AS profile_annual_balance,
@@ -150,6 +173,7 @@ export async function pendingLeaveForOwner(cafeId: string) {
               FROM leave_requests lr
               JOIN profiles p ON p.id = lr.user_id
               JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = lr.cafe_id
+              LEFT JOIN special_leave_types slt ON slt.id = lr.special_leave_type_id AND slt.cafe_id = lr.cafe_id
              WHERE lr.status IN ('pending_manager','pending_owner')
                AND lr.cafe_id = ${cafeId}
              ORDER BY lr.created_at ASC
@@ -162,6 +186,7 @@ export async function pendingLeaveForManager(cafeId: string, userId: string) {
                    lr.days_requested, lr.reason, lr.attachment_url, lr.is_retrospective,
                    lr.status, lr.manager_action_by, lr.manager_action_at,
                    lr.owner_action_by, lr.owner_action_at, lr.created_at, lr.updated_at,
+                   lr.special_leave_type_id, slt.name AS special_leave_type_name,
                    p.full_name AS profile_full_name, p.phone_e164 AS profile_phone_e164,
                    m.role AS profile_role,
                    m.annual_leave_balance AS profile_annual_balance,
@@ -169,6 +194,7 @@ export async function pendingLeaveForManager(cafeId: string, userId: string) {
               FROM leave_requests lr
               JOIN profiles p ON p.id = lr.user_id
               JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = lr.cafe_id
+              LEFT JOIN special_leave_types slt ON slt.id = lr.special_leave_type_id AND slt.cafe_id = lr.cafe_id
              WHERE lr.status = 'pending_manager'
                AND lr.cafe_id = ${cafeId}
                AND lr.user_id <> ${userId}
@@ -182,6 +208,7 @@ export async function historyLeaveForOwner(cafeId: string) {
                    lr.days_requested, lr.reason, lr.attachment_url, lr.is_retrospective,
                    lr.status, lr.manager_action_by, lr.manager_action_at,
                    lr.owner_action_by, lr.owner_action_at, lr.created_at, lr.updated_at,
+                   lr.special_leave_type_id, slt.name AS special_leave_type_name,
                    p.full_name AS profile_full_name, p.phone_e164 AS profile_phone_e164,
                    m.role AS profile_role,
                    m.annual_leave_balance AS profile_annual_balance,
@@ -189,6 +216,7 @@ export async function historyLeaveForOwner(cafeId: string) {
               FROM leave_requests lr
               JOIN profiles p ON p.id = lr.user_id
               JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = lr.cafe_id
+              LEFT JOIN special_leave_types slt ON slt.id = lr.special_leave_type_id AND slt.cafe_id = lr.cafe_id
              WHERE lr.status IN ('approved','rejected')
                AND lr.cafe_id = ${cafeId}
              ORDER BY lr.created_at DESC
@@ -201,6 +229,7 @@ export async function historyLeaveForManager(cafeId: string) {
                    lr.days_requested, lr.reason, lr.attachment_url, lr.is_retrospective,
                    lr.status, lr.manager_action_by, lr.manager_action_at,
                    lr.owner_action_by, lr.owner_action_at, lr.created_at, lr.updated_at,
+                   lr.special_leave_type_id, slt.name AS special_leave_type_name,
                    p.full_name AS profile_full_name, p.phone_e164 AS profile_phone_e164,
                    m.role AS profile_role,
                    m.annual_leave_balance AS profile_annual_balance,
@@ -208,6 +237,7 @@ export async function historyLeaveForManager(cafeId: string) {
               FROM leave_requests lr
               JOIN profiles p ON p.id = lr.user_id
               JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = lr.cafe_id
+              LEFT JOIN special_leave_types slt ON slt.id = lr.special_leave_type_id AND slt.cafe_id = lr.cafe_id
              WHERE lr.status IN ('approved','rejected')
                AND lr.cafe_id = ${cafeId}
                AND m.role IN ('staff','part_timer')
@@ -221,6 +251,7 @@ export async function allLeave(cafeId: string) {
                lr.days_requested, lr.reason, lr.attachment_url, lr.is_retrospective,
                lr.status, lr.manager_action_by, lr.manager_action_at,
                lr.owner_action_by, lr.owner_action_at, lr.created_at, lr.updated_at,
+               lr.special_leave_type_id, slt.name AS special_leave_type_name,
                p.full_name AS profile_full_name, p.phone_e164 AS profile_phone_e164,
                m.role AS profile_role,
                m.annual_leave_balance AS profile_annual_balance,
@@ -228,6 +259,7 @@ export async function allLeave(cafeId: string) {
           FROM leave_requests lr
           JOIN profiles p ON p.id = lr.user_id
           JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = lr.cafe_id
+          LEFT JOIN special_leave_types slt ON slt.id = lr.special_leave_type_id AND slt.cafe_id = lr.cafe_id
          WHERE lr.cafe_id = ${cafeId}
          ORDER BY lr.created_at DESC
       `;
@@ -247,14 +279,29 @@ export interface MemberRosterRow {
   is_active: boolean;
   email: string | null;
   created_at: string;
+  /** Days of this person's special leave (pending or approved) that start in the current Singapore calendar year. */
+  special_leave_days_this_year: number;
+}
+
+/** First and last day of the current calendar year in Singapore time. */
+function currentYearBounds(): { start: string; end: string } {
+  const year = todayInSingapore().slice(0, 4);
+  return { start: `${year}-01-01`, end: `${year}-12-31` };
 }
 
 /** Owner's team list: every active member of the cafe, with balances. */
 export async function listRosterWithBalances(cafeId: string) {
+  const { start: yearStart, end: yearEnd } = currentYearBounds();
   return sql<MemberRosterRow>`
       SELECT p.id, p.phone_e164, p.full_name, m.job_title,
              m.role,
              m.annual_leave_balance, m.medical_leave_balance, m.medical_claim_balance, m.hourly_rate,
+             (SELECT COALESCE(SUM(lr.days_requested), 0)::int
+                FROM leave_requests lr
+               WHERE lr.cafe_id = m.cafe_id AND lr.user_id = m.user_id
+                 AND lr.leave_type = 'special'
+                 AND lr.status IN ('pending_manager', 'pending_owner', 'approved')
+                 AND lr.start_date BETWEEN ${yearStart}::date AND ${yearEnd}::date) AS special_leave_days_this_year,
              m.employment_active AS is_active, p.email, p.created_at
         FROM profiles p
         JOIN cafe_memberships m ON m.user_id = p.id
@@ -266,10 +313,17 @@ export async function listRosterWithBalances(cafeId: string) {
 
 /** One active member of the cafe, merged identity + employment, after an owner edit. */
 export async function readMemberWithBalances(cafeId: string, userId: string) {
+  const { start: yearStart, end: yearEnd } = currentYearBounds();
   return sql<Omit<MemberRosterRow, 'role'> & { role: string }>`
       SELECT p.id, p.phone_e164, p.full_name,
              m.role, m.job_title,
              m.annual_leave_balance, m.medical_leave_balance, m.medical_claim_balance, m.hourly_rate,
+             (SELECT COALESCE(SUM(lr.days_requested), 0)::int
+                FROM leave_requests lr
+               WHERE lr.cafe_id = m.cafe_id AND lr.user_id = m.user_id
+                 AND lr.leave_type = 'special'
+                 AND lr.status IN ('pending_manager', 'pending_owner', 'approved')
+                 AND lr.start_date BETWEEN ${yearStart}::date AND ${yearEnd}::date) AS special_leave_days_this_year,
              m.employment_active AS is_active, p.email, p.created_at
         FROM profiles p
         JOIN cafe_memberships m ON m.user_id = p.id

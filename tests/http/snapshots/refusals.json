@@ -709,7 +709,7 @@
   "leave POST | unknown leave type | by staff": {
     "status": 400,
     "body": {
-      "error": "leave_type must be \"annual\" or \"medical\""
+      "error": "leave_type must be \"annual\", \"medical\" or \"special\""
     }
   },
   "other cafe | GET one timesheet | by owner2": {

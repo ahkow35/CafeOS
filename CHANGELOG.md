@@ -1,5 +1,30 @@
 # Changelog
 
+## 2026-12-19 — Special Leave with café-defined types (schema change)
+
+### What people see
+- Leave apply form has a third kind, "Special leave": pick a type (the café's active types only) and
+  attach a supporting document (required). No balance check, no deduction, no cap; days are counted as before.
+- Each café starts with "Compassionate" and "Hospitalisation". The owner adds, renames and retires types
+  on the new Café settings page (Owner tools). A retired type still shows on old requests but cannot be picked.
+- Leave lists and history show "Special leave · <type>". The staff details panel gets one line,
+  "Special leave taken this year: N days" (pending or approved requests that start in the current Singapore year).
+- Approval chain and audit log are the same as annual leave.
+
+### Why
+Cafés grant leave that is neither annual nor medical (compassionate, hospital stay) and need it recorded and
+approved without touching either balance. Every submit/reject/cancel/delete branch handles 'special' explicitly;
+an unknown leave type is now refused instead of being treated as medical.
+
+### Deploy
+- NEW migration db/migrations/2026-12-19-special-leave.sql (additive, one transaction, re-runnable). It is NOT applied:
+  apply by hand to production, with Nyan's OK, BEFORE merging. Previews use the production database: view-only.
+- New cafés are seeded by self-serve signup. There is no super-admin create-café route, so none to seed.
+- Stacked on the staff-list PR (#46); merge after it.
+
+Rejected: reusing the medical-certificate upload path for the document (a separate path keeps the two kinds from
+being mixed); seeding by café name (would bring back a type an owner renamed or retired, so only cafés with no types are seeded).
+
 ## 2026-12-19 — Staff list split into Full-time and Part-time
 
 ### What people see

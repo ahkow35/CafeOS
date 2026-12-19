@@ -107,7 +107,10 @@ export interface Database {
         Row: {
           id: string;
           user_id: string;
-          leave_type: 'annual' | 'medical';
+          leave_type: 'annual' | 'medical' | 'special';
+          special_leave_type_id: string | null;
+          /** Joined in by the leave list reads; present even when the type has since been retired. */
+          special_leave_type_name?: string | null;
           start_date: string;
           end_date: string;
           days_requested: number;
@@ -125,7 +128,8 @@ export interface Database {
         Insert: {
           id?: string;
           user_id: string;
-          leave_type: 'annual' | 'medical';
+          leave_type: 'annual' | 'medical' | 'special';
+          special_leave_type_id?: string | null;
           start_date: string;
           end_date: string;
           days_requested: number;
@@ -143,7 +147,8 @@ export interface Database {
         Update: {
           id?: string;
           user_id?: string;
-          leave_type?: 'annual' | 'medical';
+          leave_type?: 'annual' | 'medical' | 'special';
+          special_leave_type_id?: string | null;
           start_date?: string;
           end_date?: string;
           days_requested?: number;

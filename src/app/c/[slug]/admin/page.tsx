@@ -194,6 +194,19 @@ export default function AdminPage() {
                                 </div>
                             </Link>
 
+                            <Link href={`${base}/admin/settings`} className="card mb-md" style={{ display: 'block', textDecoration: 'none' }}>
+                                <div className="flex items-center gap-md">
+                                    <div className="stat-icon">
+                                        <Settings size={28} />
+                                    </div>
+                                    <div style={{ flex: 1 }}>
+                                        <div className="card-title">Café settings</div>
+                                        <div className="card-subtitle">Special leave types</div>
+                                    </div>
+                                    <ChevronRight size={20} className="text-muted" />
+                                </div>
+                            </Link>
+
                             <Link href={`${base}/billing`} className="card" style={{ display: 'block', textDecoration: 'none' }}>
                                 <div className="flex items-center gap-md">
                                     <div className="stat-icon">

@@ -4,6 +4,7 @@ import { LeaveRequest } from '@/lib/database.types';
 import { formatDateLong } from '@/lib/dateUtils';
 import { FileText, Calendar } from 'lucide-react';
 import { openMedicalCert } from '@/lib/storageUtils';
+import { leaveTypeLabel } from '@/lib/workflows/labels';
 
 interface DecisionTicketProps {
     request: LeaveRequest;
@@ -58,7 +59,7 @@ export default function DecisionTicket({
                         fontSize: '0.8rem',
                         fontWeight: 'var(--font-weight-bold)'
                     }}>
-                        {request.leave_type}
+                        {leaveTypeLabel(request)}
                     </span>
                 </div>
             </div>

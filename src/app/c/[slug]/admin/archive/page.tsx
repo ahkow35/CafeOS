@@ -9,6 +9,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { useEffect, useState, useCallback } from 'react';
 import { LeaveRequest, User } from '@/lib/database.types';
+import { leaveTypeLabel } from '@/lib/workflows/labels';
 
 type ProfileMini = Pick<User, 'full_name' | 'phone_e164' | 'role' | 'annual_leave_balance' | 'medical_leave_balance'>;
 
@@ -148,6 +149,7 @@ export default function AdminArchivePage() {
                             <option value="all">All types</option>
                             <option value="annual">Annual</option>
                             <option value="medical">Medical</option>
+                            <option value="special">Special</option>
                         </select>
                         <select
                             className="form-input form-select"
@@ -221,7 +223,7 @@ export default function AdminArchivePage() {
                                                 {leave.profile?.full_name || 'Unknown User'}
                                             </div>
                                             <div className="card-subtitle" style={{ fontSize: '0.75rem' }}>
-                                                {leave.profile?.role} • {leave.leave_type === 'annual' ? 'Annual' : 'Medical'}
+                                                {leave.profile?.role} • {leave.leave_type === 'annual' ? 'Annual' : leaveTypeLabel(leave)}
                                             </div>
                                         </div>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>

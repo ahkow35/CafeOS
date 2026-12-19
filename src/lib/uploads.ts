@@ -8,6 +8,7 @@ const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/heic', 'applica
 const DEFAULT_NAME: Record<AttachmentKind, string> = {
   'medical-cert': 'mc',
   'claim-receipt': 'receipt',
+  'special-leave-doc': 'document',
 };
 
 /**

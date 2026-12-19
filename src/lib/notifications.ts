@@ -74,7 +74,7 @@ async function getOwnerRecipients(cafeId: string): Promise<string[]> {
 interface NotifyLeaveSubmittedArgs {
   cafeId: string;
   requesterName: string;
-  leaveType: 'annual' | 'medical';
+  leaveType: 'annual' | 'medical' | 'special';
   startDate: string | Date;
   endDate: string | Date;
   days: number;
@@ -108,7 +108,7 @@ export async function notifyLeaveSubmitted(args: NotifyLeaveSubmittedArgs): Prom
 interface NotifyLeaveDecisionArgs {
   cafeId: string;
   requesterUserId: string;
-  leaveType: 'annual' | 'medical';
+  leaveType: 'annual' | 'medical' | 'special';
   startDate: string | Date;
   endDate: string | Date;
   days: number;

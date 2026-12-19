@@ -62,3 +62,11 @@ export function statusLabel(workflow: StatusWorkflow, status: string): StatusLab
   const table = LABELS[workflow];
   return Object.prototype.hasOwnProperty.call(table, status) ? table[status] : undefined;
 }
+
+/** How a leave request's kind reads on screen; special leave shows its type name, also when that type has since been retired. */
+export function leaveTypeLabel(r: { leave_type: string; special_leave_type_name?: string | null }): string {
+  if (r.leave_type === 'annual') return 'Annual Leave';
+  if (r.leave_type === 'medical') return 'Medical Leave';
+  if (r.leave_type === 'special') return `Special leave · ${r.special_leave_type_name ?? 'Unknown type'}`;
+  return r.leave_type;
+}

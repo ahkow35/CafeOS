@@ -5,6 +5,7 @@ import { sql, withPlainTx } from '@/lib/db';
 import { parseE164, parseFullName, parseCafeName, parseEmail, slugifyName, ValidationError } from '@/lib/validators';
 import { hashPin } from '@/lib/auth';
 import { notifyCafeSignup } from '@/lib/notifications';
+import { seedDefaultSpecialLeaveTypes } from '@/lib/specialLeave';
 
 export const runtime = 'nodejs';
 
@@ -102,6 +103,8 @@ export async function POST(req: Request): Promise<Response> {
              VALUES ($1, $2, 'owner', 'pending')`,
             [cafeRows[0].id, profileId],
           );
+          // The café starts with the default Special Leave types, in the same transaction.
+          await seedDefaultSpecialLeaveTypes(tx, cafeRows[0].id);
         });
         break; // success
       } catch (e) {

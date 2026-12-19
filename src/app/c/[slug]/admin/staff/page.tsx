@@ -23,7 +23,10 @@ type StaffRow = Pick<
     | 'hourly_rate'
     | 'email'
     | 'created_at'
->;
+> & {
+    /** Missing on a row just added in this session; the next load fills it in. */
+    special_leave_days_this_year?: number;
+};
 
 async function jsonOrError(res: Response): Promise<{ ok: boolean; data: unknown; error?: string }> {
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -744,6 +747,9 @@ export default function AdminStaffPage() {
                                                     </button>
                                                 </div>
                                             </div>
+                                        </div>
+                                        <div className="text-muted" style={{ fontSize: '0.85rem', marginTop: '0.5rem' }}>
+                                            Special leave taken this year: {member.special_leave_days_this_year ?? 0} day{(member.special_leave_days_this_year ?? 0) === 1 ? '' : 's'}
                                         </div>
                                         </div>
                                         )}
