@@ -6,7 +6,7 @@ import { useAuth } from '@/context/AuthContext';
 import { User } from '@/lib/database.types';
 import Header from '@/components/Header';
 import BottomNav from '@/components/BottomNav';
-import { Palmtree, Stethoscope, ArrowLeft, User as UserIcon, Minus, Plus, UserX, Trash2, UserCheck, UserPlus, Copy, X, KeyRound, Receipt } from 'lucide-react';
+import { Palmtree, Stethoscope, ArrowLeft, User as UserIcon, Minus, Plus, UserX, Trash2, UserCheck, UserPlus, Copy, X, KeyRound, Receipt, ChevronDown } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
 
 type StaffRow = Pick<
@@ -59,6 +59,10 @@ export default function AdminStaffPage() {
     const [createdCreds, setCreatedCreds] = useState<{ phone: string; tempPin: string; name: string } | null>(null);
     const [resetPinModal, setResetPinModal] = useState<{ userId: string; userName: string; phone: string } | null>(null);
     const [resetPinValue, setResetPinValue] = useState('');
+    const [search, setSearch] = useState('');
+    const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+    const [openId, setOpenId] = useState<string | null>(null);
+
 
     const isOwner = profile?.role === 'owner';
 
@@ -82,6 +86,18 @@ export default function AdminStaffPage() {
     useEffect(() => {
         if (isOwner) fetchStaff();
     }, [isOwner, fetchStaff]);
+
+    // Escape closes the open details panel and hands focus back to its toggle button
+    useEffect(() => {
+        if (!openId) return;
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key !== 'Escape' || resetPinModal) return;
+            setOpenId(null);
+            document.getElementById(`staff-toggle-${openId}`)?.focus();
+        };
+        document.addEventListener('keydown', onKey);
+        return () => document.removeEventListener('keydown', onKey);
+    }, [openId, resetPinModal]);
 
     const patchUser = async (
         userId: string,
@@ -289,6 +305,13 @@ export default function AdminStaffPage() {
             .slice(0, 2);
     };
 
+    const query = search.trim().toLowerCase();
+    const visibleStaff = staff.filter(s => s.full_name.toLowerCase().includes(query));
+    const staffSections = [
+        { key: 'full-time', title: 'Full-time', members: visibleStaff.filter(s => s.role !== 'part_timer') },
+        { key: 'part-time', title: 'Part-time', members: visibleStaff.filter(s => s.role === 'part_timer') },
+    ];
+
     if (loading || !user || !profile || !isOwner) {
         return (
             <div className="loading" style={{ minHeight: '100vh' }}>
@@ -464,7 +487,30 @@ export default function AdminStaffPage() {
                         </div>
                     ) : (
                         <section className="section animate-in">
-                            {staff.map(member => {
+                            <input
+                                type="search"
+                                className="form-input staff-search"
+                                aria-label="Search staff by name"
+                                placeholder="Search by name"
+                                value={search}
+                                onChange={e => setSearch(e.target.value)}
+                            />
+                            {staffSections.map(sec => (
+                            <div key={sec.key} className="staff-section">
+                            <button
+                                type="button"
+                                className="staff-section-header"
+                                aria-expanded={!collapsed[sec.key]}
+                                aria-controls={`staff-section-${sec.key}`}
+                                onClick={() => setCollapsed({ ...collapsed, [sec.key]: !collapsed[sec.key] })}
+                            >
+                                <ChevronDown size={18} aria-hidden="true" className={collapsed[sec.key] ? 'staff-chevron staff-chevron-closed' : 'staff-chevron'} />
+                                <span>{sec.title}</span>
+                                <span className="badge badge-neutral">{sec.members.length}</span>
+                            </button>
+                            <div id={`staff-section-${sec.key}`} hidden={!!collapsed[sec.key]}>
+                            {sec.members.length === 0 && <p className="text-muted">No matches</p>}
+                            {sec.members.map(member => {
                                 const roleBadge = getRoleBadge(member.role);
                                 const isMemberOwner = member.role === 'owner';
                                 const isCurrentUser = member.id === user?.id;
@@ -510,42 +556,6 @@ export default function AdminStaffPage() {
                                                 {/* Action Buttons */}
                                                 {!isCurrentUser && (
                                                     <div style={{ marginTop: '0.5rem' }}>
-                                                        {!isMemberOwner && (
-                                                            <div style={{ display: 'flex', gap: '0.4rem', marginBottom: '0.4rem', flexWrap: 'wrap' }}>
-                                                                <button
-                                                                    onClick={() => updateRole(member.id, 'staff')}
-                                                                    disabled={member.role === 'staff' || !!updating}
-                                                                    className={`btn btn-xs ${member.role === 'staff' ? 'btn-ghost' : 'btn-outline'}`}
-                                                                    style={{ fontSize: '0.7rem' }}
-                                                                >
-                                                                    Staff
-                                                                </button>
-                                                                <button
-                                                                    onClick={() => updateRole(member.id, 'manager')}
-                                                                    disabled={member.role === 'manager' || !!updating}
-                                                                    className={`btn btn-xs ${member.role === 'manager' ? 'btn-ghost' : 'btn-outline'}`}
-                                                                    style={{ fontSize: '0.7rem' }}
-                                                                >
-                                                                    Manager
-                                                                </button>
-                                                                <button
-                                                                    onClick={() => updateRole(member.id, 'part_timer')}
-                                                                    disabled={member.role === 'part_timer' || !!updating}
-                                                                    className={`btn btn-xs ${member.role === 'part_timer' ? 'btn-ghost' : 'btn-outline'}`}
-                                                                    style={{ fontSize: '0.7rem' }}
-                                                                >
-                                                                    Part-timer
-                                                                </button>
-                                                                <button
-                                                                    onClick={() => updateRole(member.id, 'owner')}
-                                                                    disabled={member.role === 'owner' || !!updating}
-                                                                    className={`btn btn-xs ${member.role === 'owner' ? 'btn-ghost' : 'btn-outline'}`}
-                                                                    style={{ fontSize: '0.7rem' }}
-                                                                >
-                                                                    Owner
-                                                                </button>
-                                                            </div>
-                                                        )}
                                                         <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                                                             <button
                                                                 onClick={() => resetPin(member.id, member.full_name)}
@@ -581,6 +591,32 @@ export default function AdminStaffPage() {
                                                     </div>
                                                 )}
                                             </div>
+                                            <button
+                                                type="button"
+                                                id={`staff-toggle-${member.id}`}
+                                                className="staff-toggle"
+                                                aria-expanded={openId === member.id}
+                                                aria-controls={`staff-panel-${member.id}`}
+                                                onClick={() => setOpenId(openId === member.id ? null : member.id)}
+                                            >
+                                                <ChevronDown size={18} aria-hidden="true" className={openId === member.id ? 'staff-chevron' : 'staff-chevron staff-chevron-closed'} />
+                                                <span className="sr-only">Details for {member.full_name}</span>
+                                            </button>
+                                        </div>
+
+                                        <div className="staff-figures">
+                                            <span>
+                                                <Palmtree size={14} aria-hidden="true" />
+                                                <span aria-hidden="true"> Annual </span>
+                                                <span className="sr-only">Annual leave remaining: </span>
+                                                <strong>{member.annual_leave_balance}</strong>
+                                            </span>
+                                            <span>
+                                                <Stethoscope size={14} aria-hidden="true" />
+                                                <span aria-hidden="true"> Medical </span>
+                                                <span className="sr-only">Medical leave remaining: </span>
+                                                <strong>{member.medical_leave_balance}</strong>
+                                            </span>
                                         </div>
 
                                         {/* Hourly rate — part-timers only */}
@@ -621,6 +657,48 @@ export default function AdminStaffPage() {
                                             </div>
                                         )}
 
+                                        {openId === member.id && (
+                                        <div id={`staff-panel-${member.id}`} className="staff-details" role="group" aria-label={`Details for ${member.full_name}`}>
+                                        {!isCurrentUser && (
+                                            <div className="staff-details-roles">
+                                                        {!isMemberOwner && (
+                                                            <div style={{ display: 'flex', gap: '0.4rem', marginBottom: '0.4rem', flexWrap: 'wrap' }}>
+                                                                <button
+                                                                    onClick={() => updateRole(member.id, 'staff')}
+                                                                    disabled={member.role === 'staff' || !!updating}
+                                                                    className={`btn btn-xs ${member.role === 'staff' ? 'btn-ghost' : 'btn-outline'}`}
+                                                                    style={{ fontSize: '0.7rem' }}
+                                                                >
+                                                                    Staff
+                                                                </button>
+                                                                <button
+                                                                    onClick={() => updateRole(member.id, 'manager')}
+                                                                    disabled={member.role === 'manager' || !!updating}
+                                                                    className={`btn btn-xs ${member.role === 'manager' ? 'btn-ghost' : 'btn-outline'}`}
+                                                                    style={{ fontSize: '0.7rem' }}
+                                                                >
+                                                                    Manager
+                                                                </button>
+                                                                <button
+                                                                    onClick={() => updateRole(member.id, 'part_timer')}
+                                                                    disabled={member.role === 'part_timer' || !!updating}
+                                                                    className={`btn btn-xs ${member.role === 'part_timer' ? 'btn-ghost' : 'btn-outline'}`}
+                                                                    style={{ fontSize: '0.7rem' }}
+                                                                >
+                                                                    Part-timer
+                                                                </button>
+                                                                <button
+                                                                    onClick={() => updateRole(member.id, 'owner')}
+                                                                    disabled={member.role === 'owner' || !!updating}
+                                                                    className={`btn btn-xs ${member.role === 'owner' ? 'btn-ghost' : 'btn-outline'}`}
+                                                                    style={{ fontSize: '0.7rem' }}
+                                                                >
+                                                                    Owner
+                                                                </button>
+                                                            </div>
+                                                        )}
+                                            </div>
+                                        )}
                                         <div className="balance-controls">
                                             <div className="balance-control">
                                                 <div className="balance-label">
@@ -668,6 +746,8 @@ export default function AdminStaffPage() {
                                                 </div>
                                             </div>
                                         </div>
+                                        </div>
+                                        )}
 
                                         <div style={{ padding: '0.5rem 0', borderTop: 'var(--border-subtle)', marginTop: '0.5rem' }}>
                                             {editingCap === member.id ? (
@@ -707,6 +787,9 @@ export default function AdminStaffPage() {
                                     </div>
                                 );
                             })}
+                            </div>
+                            </div>
+                            ))}
                         </section>
                     )}
 
