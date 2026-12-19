@@ -83,17 +83,34 @@ BEGIN
      WHERE id = second_cafe_id;
 
     -- ── Memberships ──────────────────────────────────────────────────────
+    -- Leave is held in yearly records (leave_years), not in the old balance columns. Part-timers have no default
+    -- annual leave, so the demo gives them a typed entitlement of 7 days for both kinds.
     INSERT INTO public.cafe_memberships
-        (cafe_id, user_id, role, job_title, annual_leave_balance, medical_leave_balance, medical_claim_balance, hourly_rate)
+        (cafe_id, user_id, role, job_title, medical_claim_balance, hourly_rate, annual_entitlement, medical_entitlement)
     VALUES
-        (demo_cafe_id, owner_id,   'owner',       'Café Owner',       14, 14, 500.00, NULL),
-        (demo_cafe_id, manager_id, 'manager',     'Shift Manager',    14, 14, 500.00, 18.00),
-        (demo_cafe_id, staff1_id,  'staff',       'Barista',          14, 14, 500.00, 14.00),
-        (demo_cafe_id, staff2_id,  'staff',       'Barista',          14, 14, 500.00, 14.00),
-        (demo_cafe_id, pt1_id,     'part_timer',  'Part-time Crew',   7,  7,  200.00, 12.00),
-        (demo_cafe_id, pt2_id,     'part_timer',  'Part-time Crew',   7,  7,  200.00, 12.00),
-        (second_cafe_id, owner2_id, 'owner',      'Café Owner',       14, 14, 500.00, NULL),
-        (second_cafe_id, pt2_id,    'part_timer', 'Part-time Crew',   7,  7,  200.00, 13.00);
+        (demo_cafe_id, owner_id,   'owner',       'Café Owner',       500.00, NULL,  NULL, NULL),
+        (demo_cafe_id, manager_id, 'manager',     'Shift Manager',    500.00, 18.00, NULL, NULL),
+        (demo_cafe_id, staff1_id,  'staff',       'Barista',          500.00, 14.00, NULL, NULL),
+        (demo_cafe_id, staff2_id,  'staff',       'Barista',          500.00, 14.00, NULL, NULL),
+        (demo_cafe_id, pt1_id,     'part_timer',  'Part-time Crew',   200.00, 12.00, 7,    7),
+        (demo_cafe_id, pt2_id,     'part_timer',  'Part-time Crew',   200.00, 12.00, 7,    7),
+        (second_cafe_id, owner2_id, 'owner',      'Café Owner',       500.00, NULL,  NULL, NULL),
+        (second_cafe_id, pt2_id,    'part_timer', 'Part-time Crew',   200.00, 13.00, 7,    7);
+
+    -- Every demo member gets this year's yearly records. The cut-over record comes from db/schema.sql
+    -- (it is written there when there are no memberships yet).
+    INSERT INTO public.leave_years (cafe_id, user_id, year, kind, entitlement, adjustment)
+    SELECT m.cafe_id, m.user_id, 2026, k.kind,
+           public.leave_entitlement(
+               k.kind, m.role, m.start_date,
+               CASE k.kind WHEN 'annual' THEN m.annual_entitlement ELSE m.medical_entitlement END,
+               CASE k.kind WHEN 'annual' THEN c.default_annual_entitlement ELSE c.default_medical_entitlement END,
+               2026),
+           0
+      FROM public.cafe_memberships m
+      JOIN public.cafes c ON c.id = m.cafe_id
+     CROSS JOIN (VALUES ('annual'), ('medical')) AS k(kind)
+     WHERE m.cafe_id IN (demo_cafe_id, second_cafe_id);
 
     -- ── Leave requests: two in each status ──────────────────────────────
     INSERT INTO public.leave_requests

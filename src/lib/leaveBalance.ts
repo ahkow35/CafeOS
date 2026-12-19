@@ -16,7 +16,7 @@ import { todayInSingapore } from '@/lib/dateUtils';
 import { ValidationError } from '@/lib/validators';
 import type { LeaveStatus } from '@/lib/workflows/leave';
 import {
-  FIRST_LEAVE_YEAR, allowedLeaveRange, annualNotSet, carriedAvailable, carriedToUse, emptyLedger, entitlementFor,
+  FIRST_LEAVE_YEAR, allowedLeaveRange, annualNotSet, carriedToUse, emptyLedger, entitlementFor,
   figuresFor, ledgerKey, yearOf,
   type CafeRules, type Figures, type Ledger, type LeaveKind, type MemberTerms,
 } from '@/lib/leaveRules';

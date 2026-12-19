@@ -1,5 +1,46 @@
 # Changelog
 
+## 2026-12-20 — Leave entitlement, 1 January reset and carry-forward (schema change)
+
+### What people see
+- Leave now resets every 1 January. Each person has a yearly allowance per kind (annual, medical); what is left is
+  worked out from the allowance, owner adjustments and the leave taken, so a new year starts fresh without anyone editing balances.
+- Café settings (owner only) gets "Leave rules": default annual days, default medical days (both 0 to 365) and
+  carry-forward months (0 to 12, 0 = off). A change applies from this year on; years already past keep what they had.
+- Carry-forward: unused annual days from last year can be used by leave that starts on or before the end of the chosen month.
+  The staff list shows "Carried" with its last day, and the apply form shows it in the balance.
+- Each person can have a start date (set to the creation date when left blank for new staff and new café owners) and their own
+  annual and medical entitlement. A new full-time hire gets a pro-rated first year. Part-timers have no default annual leave
+  and show "Not set" until the owner types one; the Part-time header shows "N not set".
+- Staff list: new Entitlement and Carried columns. The owner's - and + buttons (and the Leave balances page) add or subtract
+  days for this year; Remaining may go below zero. An audit row is written each time.
+- Leave form: dates may start from 1 January of last year (never before 2026) to 31 December of next year. It shows, and checks,
+  the server's figure for the chosen start date. The server decides.
+
+### Why
+Balances were typed in by hand and never reset. The new model keeps one record per person, year and kind, keyed to the café
+membership, so past years are never rewritten by a later rule change, double spends are blocked by a fixed lock order
+(café, then members in id order, then the request) and a request remembers the year it counts to and how many carried days it used.
+
+### Deploy
+- Previews use the production database and are view-only. Do not use them to try this change.
+- TWO migrations, applied BY HAND with Nyan's OK, both BEFORE merging, in this order:
+  1. db/migrations/2026-12-20-leave-entitlement-schema.sql: schema only, one transaction, 5 second lock timeout, re-runnable, writes no balances.
+  2. db/migrations/2026-12-20-leave-cutover.sql: the freeze and snapshot, at a quiet time. It locks the membership and leave tables,
+     freezes balance and role changes for the old app, writes the 2026 record for every membership and the one-row cut-over record.
+     Re-runnable (a no-op once the cut-over record exists). If it aborts on a lock timeout or deadlock, nothing was written: run it again.
+  Then merge STRAIGHT AWAY: until the new app is live the old app cannot change a balance or a role (hourly rate, disable and hiring still work).
+- The new app refuses leave changes, with a clear error, if the cut-over record is missing, so merging before step 2 is safe but leave stays unavailable.
+- Rollback of step 2 (only if the new app did not go live; owner adjustments written by it are lost), one transaction:
+  BEGIN; SET LOCAL lock_timeout = '5s'; DROP TRIGGER IF EXISTS trg_leave_cutover_freeze ON public.cafe_memberships;
+  DROP FUNCTION IF EXISTS public.leave_cutover_freeze(); DELETE FROM public.leave_years; DELETE FROM public.leave_cutover; COMMIT;
+  The schema step is additive and needs no rollback.
+- There is no super-admin create-café route (self-serve signup, /api/start, is the only place a café is created), so none was changed.
+- Open PR #16 edits src/app/api/start/route.ts: a small conflict there is expected.
+
+Rejected: changing auth.ts and cafeAccess.ts (open PR #43 edits them; the leave screens read their figures from a new endpoint instead);
+putting the freeze trigger in schema.sql (it is a one-off cut-over device, not the steady state); one-way absolute balance edits (the owner now adds or subtracts days).
+
 ## 2026-12-19 — Special Leave with café-defined types (schema change)
 
 ### What people see

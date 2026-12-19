@@ -39,7 +39,47 @@ export default function AdminSettingsPage() {
     const [editingId, setEditingId] = useState<string | null>(null);
     const [editName, setEditName] = useState('');
 
+    const [rules, setRules] = useState<{ annual: string; medical: string; carry: string } | null>(null);
+    const [savedRules, setSavedRules] = useState<{ annual: string; medical: string; carry: string } | null>(null);
+    const [savingRules, setSavingRules] = useState(false);
+
     const isOwner = profile?.role === 'owner';
+
+    const loadRules = useCallback(async () => {
+        try {
+            const r = await jsonOrError(await fetch('/api/admin/leave-rules', { cache: 'no-store' })) as {
+                default_annual_entitlement: number; default_medical_entitlement: number; carry_forward_months: number;
+            };
+            const v = { annual: String(r.default_annual_entitlement), medical: String(r.default_medical_entitlement), carry: String(r.carry_forward_months) };
+            setRules(v);
+            setSavedRules(v);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to load leave rules');
+        }
+    }, []);
+
+    const saveRules = async () => {
+        if (!rules || !savedRules) return;
+        const body: Record<string, number> = {};
+        if (rules.annual !== savedRules.annual) body.default_annual_entitlement = Number(rules.annual);
+        if (rules.medical !== savedRules.medical) body.default_medical_entitlement = Number(rules.medical);
+        if (rules.carry !== savedRules.carry) body.carry_forward_months = Number(rules.carry);
+        if (Object.keys(body).length === 0) return;
+        setSavingRules(true);
+        try {
+            await jsonOrError(await fetch('/api/admin/leave-rules', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            }));
+            toast('Leave rules saved', 'success');
+            await loadRules();
+        } catch (err) {
+            toast(err instanceof Error ? err.message : 'Failed to save leave rules', 'error');
+        } finally {
+            setSavingRules(false);
+        }
+    };
 
     const load = useCallback(async () => {
         try {
@@ -58,8 +98,8 @@ export default function AdminSettingsPage() {
         if (authLoading) return;
         if (!user) { router.push('/login'); return; }
         if (profile && !isOwner) { router.push(`/c/${slug}/admin`); return; }
-        if (isOwner) load();
-    }, [user, profile, authLoading, isOwner, load, router, slug]);
+        if (isOwner) { load(); loadRules(); }
+    }, [user, profile, authLoading, isOwner, load, loadRules, router, slug]);
 
     const send = async (url: string, method: string, body: Record<string, unknown>, success: string) => {
         setBusy(true);
@@ -113,7 +153,7 @@ export default function AdminSettingsPage() {
                 <div className="container">
                     <section className="page-header animate-in">
                         <h1 className="page-title">Café Settings</h1>
-                        <p className="page-subtitle">Special leave types</p>
+                        <p className="page-subtitle">Leave rules and special leave types</p>
                     </section>
 
                     {error && (
@@ -121,6 +161,33 @@ export default function AdminSettingsPage() {
                             {error} <button className="text-button" onClick={load}>Retry</button>
                         </div>
                     )}
+
+                    <section className="section animate-in">
+                        <h2 className="section-title"><span>Leave rules</span></h2>
+                        <p className="text-muted mb-md" style={{ fontSize: '0.85rem' }}>
+                            Yearly days for each person unless you set their own number on the staff page. Part-timers have no default annual leave.
+                            A change applies to this year and later; years already past keep what they had. Carry-forward lets unused annual days from last year be used until the end of the month you choose (0 turns it off).
+                        </p>
+                        {rules && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                                <div>
+                                    <label className="form-label" htmlFor="rule-annual">Default annual leave (days, 0 to 365)</label>
+                                    <input id="rule-annual" type="number" min={0} max={365} step={1} className="form-input" value={rules.annual} onChange={e => setRules({ ...rules, annual: e.target.value })} disabled={savingRules} />
+                                </div>
+                                <div>
+                                    <label className="form-label" htmlFor="rule-medical">Default medical leave (days, 0 to 365)</label>
+                                    <input id="rule-medical" type="number" min={0} max={365} step={1} className="form-input" value={rules.medical} onChange={e => setRules({ ...rules, medical: e.target.value })} disabled={savingRules} />
+                                </div>
+                                <div>
+                                    <label className="form-label" htmlFor="rule-carry">Carry-forward months (0 to 12, 0 = off)</label>
+                                    <input id="rule-carry" type="number" min={0} max={12} step={1} className="form-input" value={rules.carry} onChange={e => setRules({ ...rules, carry: e.target.value })} disabled={savingRules} />
+                                </div>
+                                <button className="btn btn-primary btn-block" onClick={saveRules} disabled={savingRules || JSON.stringify(rules) === JSON.stringify(savedRules)}>
+                                    {savingRules ? 'Saving…' : 'Save leave rules'}
+                                </button>
+                            </div>
+                        )}
+                    </section>
 
                     <section className="section animate-in">
                         <h2 className="section-title"><span>Special leave types</span></h2>

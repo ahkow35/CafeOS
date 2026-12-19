@@ -4,6 +4,7 @@ import { useState, useRef, useEffect } from 'react';
 import { useRouter, useSearchParams, useParams } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { Upload, FileText } from 'lucide-react';
+import { useLeaveFigures, carriedText } from '@/lib/useLeaveFigures';
 
 async function jsonOrError(res: Response): Promise<unknown> {
     if (!res.ok) {
@@ -17,7 +18,7 @@ async function jsonOrError(res: Response): Promise<unknown> {
 }
 
 export default function LeaveApplicationForm() {
-    const { user, profile, refreshProfile } = useAuth();
+    const { user, refreshProfile } = useAuth();
     const router = useRouter();
     const searchParams = useSearchParams();
     const { slug } = useParams<{ slug: string }>();
@@ -69,17 +70,24 @@ export default function LeaveApplicationForm() {
     };
 
     const daysRequested = calculateDays();
-    // Special leave has no balance and no cap.
-    const hasBalance = leaveType !== 'special';
-    const availableBalance = leaveType === 'annual'
-        ? profile?.annual_leave_balance ?? 0
-        : profile?.medical_leave_balance ?? 0;
-    const overBalance = hasBalance && daysRequested > availableBalance;
 
-    const today = new Date().toISOString().split('T')[0];
-    const currentYear = new Date().getFullYear();
-    const yearStart = `${currentYear}-01-01`;
-    const yearEnd = `${currentYear}-12-31`;
+    // The figures come from the server for the chosen start date (own-year Remaining plus carried days still
+    // usable on that date). The server checks the same figures on submit and is the authority.
+    const [figuresDate, setFiguresDate] = useState('');
+    const { data: reply, error: figuresError } = useLeaveFigures(figuresDate);
+    const figures = reply?.figures;
+    const today = reply?.today ?? new Date().toISOString().split('T')[0];
+    const fallbackYear = Number(today.slice(0, 4));
+    const yearStart = reply?.range.min ?? `${Math.max(2026, fallbackYear - 1)}-01-01`;
+    const yearEnd = reply?.range.max ?? `${fallbackYear + 1}-12-31`;
+    const inRange = (d: string) => d >= yearStart && d <= yearEnd;
+
+    // Special leave has no balance and no cap. A figure for a different date than the one chosen is not used to block.
+    const hasBalance = leaveType !== 'special';
+    const forChosenDate = !!reply && !!startDate && reply.forDate === startDate;
+    const kindFigures = figures ? (leaveType === 'annual' ? figures.annual : figures.medical) : undefined;
+    const availableBalance = Math.max(0, kindFigures?.available ?? 0);
+    const overBalance = hasBalance && forChosenDate && daysRequested > availableBalance;
     const isRetrospective = !!startDate && startDate < today;
 
     const handleSubmit = async (e: React.FormEvent) => {
@@ -101,8 +109,8 @@ export default function LeaveApplicationForm() {
             return;
         }
 
-        if (parseInt(startDate.slice(0, 4), 10) !== currentYear || parseInt(endDate.slice(0, 4), 10) !== currentYear) {
-            setError('Leave dates must fall within the current calendar year.');
+        if (!inRange(startDate) || !inRange(endDate)) {
+            setError(`Leave dates must fall between ${yearStart} and ${yearEnd}.`);
             return;
         }
 
@@ -207,8 +215,13 @@ export default function LeaveApplicationForm() {
                             >
                                 <div className="stat-label">Annual Leave</div>
                                 <div className="text-muted mt-sm" style={{ fontSize: '0.75rem' }}>
-                                    {profile?.annual_leave_balance} days left
+                                    {figures ? `${figures.annual.available} days left` : '…'}
                                 </div>
+                                {figures && figures.annual.carried > 0 && (
+                                    <div className="text-muted" style={{ fontSize: '0.7rem' }}>
+                                        incl. {carriedText(figures.annual.carried, figures.annual.carriedExpiresOn)}
+                                    </div>
+                                )}
                             </button>
                             <button
                                 type="button"
@@ -222,7 +235,7 @@ export default function LeaveApplicationForm() {
                             >
                                 <div className="stat-label">Medical Leave</div>
                                 <div className="text-muted mt-sm" style={{ fontSize: '0.75rem' }}>
-                                    {profile?.medical_leave_balance} days left
+                                    {figures ? `${figures.medical.available} days left` : '…'}
                                 </div>
                             </button>
                             <button
@@ -255,6 +268,7 @@ export default function LeaveApplicationForm() {
                                 value={startDate}
                                 onChange={(e) => {
                                     setStartDate(e.target.value);
+                                    setFiguresDate(e.target.value && inRange(e.target.value) ? e.target.value : '');
                                     if (e.target.value && endDateRef.current) {
                                         setTimeout(() => {
                                             endDateRef.current?.focus();
@@ -266,6 +280,12 @@ export default function LeaveApplicationForm() {
                                 style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}
                                 required
                             />
+                            {kindFigures && hasBalance && startDate && (
+                                <p className="form-hint mt-xs text-muted" style={{ fontSize: '0.75rem' }}>
+                                    {kindFigures.remaining} day{kindFigures.remaining === 1 ? '' : 's'} left in {kindFigures.year}
+                                    {kindFigures.carried > 0 ? `, plus ${carriedText(kindFigures.carried, kindFigures.carriedExpiresOn)}` : ''}
+                                </p>
+                            )}
                         </div>
 
                         <div className="form-group">
@@ -438,9 +458,9 @@ export default function LeaveApplicationForm() {
                         </section>
                     )}
 
-                    {error && (
+                    {(error || figuresError) && (
                         <div className="form-error mb-md">
-                            {error}
+                            {error || figuresError}
                         </div>
                     )}
 

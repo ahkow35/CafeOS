@@ -8,6 +8,8 @@ import Header from '@/components/Header';
 import BottomNav from '@/components/BottomNav';
 import { Palmtree, Stethoscope, ArrowLeft, User as UserIcon, Minus, Plus, UserX, Trash2, UserCheck, UserPlus, Copy, X, KeyRound, Receipt, ChevronDown } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
+import type { LeaveSummary } from '@/lib/leaveBalance';
+import { carriedText } from '@/lib/useLeaveFigures';
 
 type StaffRow = Pick<
     User,
@@ -16,8 +18,6 @@ type StaffRow = Pick<
     | 'full_name'
     | 'job_title'
     | 'role'
-    | 'annual_leave_balance'
-    | 'medical_leave_balance'
     | 'medical_claim_balance'
     | 'is_active'
     | 'hourly_rate'
@@ -26,6 +26,12 @@ type StaffRow = Pick<
 > & {
     /** Missing on a row just added in this session; the next load fills it in. */
     special_leave_days_this_year?: number;
+    start_date?: string | null;
+    annual_entitlement?: number | null;
+    medical_entitlement?: number | null;
+    default_annual_entitlement?: number;
+    default_medical_entitlement?: number;
+    leave?: LeaveSummary;
 };
 
 async function jsonOrError(res: Response): Promise<{ ok: boolean; data: unknown; error?: string }> {
@@ -120,18 +126,22 @@ export default function AdminStaffPage() {
         return (data as { user: StaffRow }).user;
     };
 
+    // The owner's -/+ adds or subtracts days for the current year; the server works out the new figure.
     const updateBalance = async (
         userId: string,
-        field: 'annual_leave_balance' | 'medical_leave_balance',
+        kind: 'annual' | 'medical',
         delta: number,
     ) => {
-        const member = staff.find(s => s.id === userId);
-        if (!member) return;
-        const next = Math.max(0, member[field] + delta);
-        if (next === member[field]) return;
         setUpdating(userId);
-        const updated = await patchUser(userId, { [field]: next }, { errorPrefix: 'Failed to update balance' });
-        if (updated) setStaff(staff.map(s => (s.id === userId ? { ...s, [field]: updated[field] } : s)));
+        const updated = await patchUser(userId, { [`${kind}_leave_adjustment`]: delta }, { errorPrefix: 'Failed to update balance' });
+        if (updated) await fetchStaff();
+        setUpdating(null);
+    };
+
+    const saveTerms = async (userId: string, body: Record<string, unknown>) => {
+        setUpdating(userId);
+        const updated = await patchUser(userId, body, { errorPrefix: 'Failed to save', successToast: 'Saved' });
+        if (updated) await fetchStaff();
         setUpdating(null);
     };
 
@@ -150,7 +160,7 @@ export default function AdminStaffPage() {
         if (!confirm(`Are you sure you want to change this user's role to ${roleLabel}?`)) return;
         setUpdating(userId);
         const updated = await patchUser(userId, { role: newRole }, { errorPrefix: 'Failed to change role' });
-        if (updated) setStaff(staff.map(s => (s.id === userId ? { ...s, role: updated.role } : s)));
+        if (updated) await fetchStaff();
         setUpdating(null);
     };
 
@@ -298,6 +308,12 @@ export default function AdminStaffPage() {
         }
     };
 
+    const annualRemaining = (m: StaffRow) => {
+        if (!m.leave) return '-';
+        if (m.leave.annualNotSet) return 'Not set';
+        return m.leave.annual.remaining + m.leave.annual.carried;
+    };
+
     const getInitials = (name: string) => {
         return name
             .split(' ')
@@ -309,6 +325,7 @@ export default function AdminStaffPage() {
 
     const query = search.trim().toLowerCase();
     const visibleStaff = staff.filter(s => s.full_name.toLowerCase().includes(query));
+    const notSetCount = staff.filter(s => s.role === 'part_timer' && s.leave?.annualNotSet).length;
     const staffSections = [
         { key: 'full-time', title: 'Full-time', members: visibleStaff.filter(s => s.role !== 'part_timer') },
         { key: 'part-time', title: 'Part-time', members: visibleStaff.filter(s => s.role === 'part_timer') },
@@ -509,6 +526,9 @@ export default function AdminStaffPage() {
                                 <ChevronDown size={18} aria-hidden="true" className={collapsed[sec.key] ? 'staff-chevron staff-chevron-closed' : 'staff-chevron'} />
                                 <span>{sec.title}</span>
                                 <span className="badge badge-neutral">{sec.members.length}</span>
+                                {sec.key === 'part-time' && notSetCount > 0 && (
+                                    <span className="badge badge-neutral">{notSetCount} not set</span>
+                                )}
                             </button>
                             <div id={`staff-section-${sec.key}`} hidden={!!collapsed[sec.key]}>
                             {sec.members.length === 0 && <p className="text-muted">No matches</p>}
@@ -611,13 +631,27 @@ export default function AdminStaffPage() {
                                                 <Palmtree size={14} aria-hidden="true" />
                                                 <span aria-hidden="true"> Annual </span>
                                                 <span className="sr-only">Annual leave remaining: </span>
-                                                <strong>{member.annual_leave_balance}</strong>
+                                                <strong>{annualRemaining(member)}</strong>
                                             </span>
                                             <span>
                                                 <Stethoscope size={14} aria-hidden="true" />
                                                 <span aria-hidden="true"> Medical </span>
                                                 <span className="sr-only">Medical leave remaining: </span>
-                                                <strong>{member.medical_leave_balance}</strong>
+                                                <strong>{member.leave ? member.leave.medical.remaining : '-'}</strong>
+                                            </span>
+                                            <span>
+                                                <span>Entitlement </span>
+                                                <strong>{member.leave?.annualNotSet ? 'Not set' : (member.leave?.annual.entitlement ?? '-')}</strong>
+                                                <span> / </span>
+                                                <strong>{member.leave?.medical.entitlement ?? '-'}</strong>
+                                            </span>
+                                            <span>
+                                                <span>Carried </span>
+                                                <strong>
+                                                    {member.leave && member.leave.annual.carried > 0
+                                                        ? carriedText(member.leave.annual.carried, member.leave.annual.carriedExpiresOn)
+                                                        : 'none'}
+                                                </strong>
                                             </span>
                                         </div>
 
@@ -710,15 +744,18 @@ export default function AdminStaffPage() {
                                                 <div className="balance-input-group">
                                                     <button
                                                         className="balance-btn"
-                                                        onClick={() => updateBalance(member.id, 'annual_leave_balance', -1)}
-                                                        disabled={member.annual_leave_balance <= 0}
+                                                        aria-label="Subtract one day of annual leave"
+                                                        onClick={() => updateBalance(member.id, 'annual', -1)}
+                                                        disabled={!!updating}
                                                     >
                                                         <Minus size={16} />
                                                     </button>
-                                                    <div className="balance-value">{member.annual_leave_balance}</div>
+                                                    <div className="balance-value">{annualRemaining(member)}</div>
                                                     <button
                                                         className="balance-btn"
-                                                        onClick={() => updateBalance(member.id, 'annual_leave_balance', 1)}
+                                                        aria-label="Add one day of annual leave"
+                                                        onClick={() => updateBalance(member.id, 'annual', 1)}
+                                                        disabled={!!updating}
                                                     >
                                                         <Plus size={16} />
                                                     </button>
@@ -733,15 +770,18 @@ export default function AdminStaffPage() {
                                                 <div className="balance-input-group">
                                                     <button
                                                         className="balance-btn"
-                                                        onClick={() => updateBalance(member.id, 'medical_leave_balance', -1)}
-                                                        disabled={member.medical_leave_balance <= 0}
+                                                        aria-label="Subtract one day of medical leave"
+                                                        onClick={() => updateBalance(member.id, 'medical', -1)}
+                                                        disabled={!!updating}
                                                     >
                                                         <Minus size={16} />
                                                     </button>
-                                                    <div className="balance-value">{member.medical_leave_balance}</div>
+                                                    <div className="balance-value">{member.leave ? member.leave.medical.remaining : '-'}</div>
                                                     <button
                                                         className="balance-btn"
-                                                        onClick={() => updateBalance(member.id, 'medical_leave_balance', 1)}
+                                                        aria-label="Add one day of medical leave"
+                                                        onClick={() => updateBalance(member.id, 'medical', 1)}
+                                                        disabled={!!updating}
                                                     >
                                                         <Plus size={16} />
                                                     </button>
@@ -750,6 +790,38 @@ export default function AdminStaffPage() {
                                         </div>
                                         <div className="text-muted" style={{ fontSize: '0.85rem', marginTop: '0.5rem' }}>
                                             Special leave taken this year: {member.special_leave_days_this_year ?? 0} day{(member.special_leave_days_this_year ?? 0) === 1 ? '' : 's'}
+                                        </div>
+                                        <div className="text-muted" style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>
+                                            The - and + buttons add or subtract one day for {member.leave?.year ?? 'this year'}. Remaining can go below zero.
+                                        </div>
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.75rem' }}>
+                                            <TermField
+                                                key={`${member.id}-start-${member.start_date ?? ''}`}
+                                                label="Start date"
+                                                type="date"
+                                                value={member.start_date ?? ''}
+                                                hint="Blank = joined before 2026"
+                                                disabled={!!updating}
+                                                onSave={v => saveTerms(member.id, { start_date: v || null })}
+                                            />
+                                            <TermField
+                                                key={`${member.id}-annual-${member.annual_entitlement ?? ''}`}
+                                                label="Annual entitlement"
+                                                type="number"
+                                                value={member.annual_entitlement == null ? '' : String(member.annual_entitlement)}
+                                                hint={member.role === 'part_timer' ? 'Part-timers have no default' : `Blank = café default (${member.default_annual_entitlement ?? '-'})`}
+                                                disabled={!!updating}
+                                                onSave={v => saveTerms(member.id, { annual_entitlement: v === '' ? null : Number(v) })}
+                                            />
+                                            <TermField
+                                                key={`${member.id}-medical-${member.medical_entitlement ?? ''}`}
+                                                label="Medical entitlement"
+                                                type="number"
+                                                value={member.medical_entitlement == null ? '' : String(member.medical_entitlement)}
+                                                hint={`Blank = café default (${member.default_medical_entitlement ?? '-'})`}
+                                                disabled={!!updating}
+                                                onSave={v => saveTerms(member.id, { medical_entitlement: v === '' ? null : Number(v) })}
+                                            />
                                         </div>
                                         </div>
                                         )}
@@ -853,5 +925,36 @@ export default function AdminStaffPage() {
                 </div>
             )}
         </>
+    );
+}
+
+/** A labelled input with its own Save button, so a half-typed value is never sent. */
+function TermField({ label, type, value, hint, disabled, onSave }: {
+    label: string;
+    type: 'date' | 'number';
+    value: string;
+    hint: string;
+    disabled: boolean;
+    onSave: (value: string) => void;
+}) {
+    const [draft, setDraft] = useState(value);
+    return (
+        <div>
+            <label className="form-label" style={{ fontSize: '0.8rem' }}>{label}</label>
+            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                <input
+                    type={type}
+                    className="form-input"
+                    style={{ flex: '1 1 8rem', minWidth: 0, maxWidth: '12rem' }}
+                    value={draft}
+                    min={type === 'number' ? 0 : undefined}
+                    max={type === 'number' ? 365 : undefined}
+                    step={type === 'number' ? 1 : undefined}
+                    onChange={e => setDraft(e.target.value)}
+                />
+                <button className="btn btn-xs btn-primary" disabled={disabled || draft === value} onClick={() => onSave(draft)}>Save</button>
+            </div>
+            <div className="text-muted" style={{ fontSize: '0.7rem' }}>{hint}</div>
+        </div>
     );
 }

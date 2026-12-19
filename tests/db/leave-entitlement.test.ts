@@ -13,7 +13,7 @@ import { Pool, Client } from 'pg';
 import { assertLocalDatabaseUrl } from '../http/harness';
 import {
   lockLeaveWrite, lockCafeShared, placeLeave, changeMemberTerms, adjustBalance, changeCafeRules, readLedger, readRules,
-  LeaveUnavailableError, ActorChangedError, type BalanceClient, type LockedMember,
+  LeaveUnavailableError, ActorChangedError, type BalanceClient,
 } from '../../src/lib/leaveBalance';
 import { entitlementFor, remainingIn, carriedAvailable, type MemberTerms } from '../../src/lib/leaveRules';
 
