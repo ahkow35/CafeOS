@@ -23,6 +23,10 @@
 
 BEGIN;
 
+-- Live table: give up after 5 seconds instead of queueing every leave request behind a long-running
+-- query while waiting for the lock. If it times out, nothing was written: run the file again.
+SET LOCAL lock_timeout = '5s';
+
 CREATE TABLE IF NOT EXISTS public.special_leave_types (
     id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     cafe_id     UUID NOT NULL REFERENCES public.cafes(id) ON DELETE CASCADE,
