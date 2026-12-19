@@ -5,6 +5,7 @@ import { ValidationError } from '@/lib/validators';
 import { decideLeaveDelete, decideLeaveMove, type LeaveStatus } from '@/lib/workflows/leave';
 import { deleteAttachment } from '@/lib/storage';
 import { notifyLeaveDecision } from '@/lib/notifications';
+import { refundLeave, refundDeletedLeave } from '@/lib/leaveBalance';
 
 export const runtime = 'nodejs';
 
@@ -159,12 +160,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       if (!rejected) throw new RequestConflictError('Request already decided');
 
       // The status transition is ours — now restore the café-scoped balance exactly once.
-      const balanceCol = row.leave_type === 'annual' ? 'annual_leave_balance' : 'medical_leave_balance';
-      await tx.query(
-        `UPDATE cafe_memberships SET ${balanceCol} = ${balanceCol} + $1
-          WHERE user_id = $2 AND cafe_id = $3`,
-        [row.days_requested, row.user_id, ctx.cafeId],
-      );
+      await refundLeave(tx, row.leave_type, row.days_requested, row.user_id, ctx.cafeId);
       return rejected;
     });
 
@@ -252,12 +248,7 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
 
       const del = await tx.query(`DELETE FROM leave_requests WHERE id = $1 AND cafe_id = $2`, [id, ctx.cafeId]);
       if (del.rowCount === 1 && refundsBalance) {
-        const balanceCol = cur.leave_type === 'annual' ? 'annual_leave_balance' : 'medical_leave_balance';
-        await tx.query(
-          `UPDATE cafe_memberships SET ${balanceCol} = ${balanceCol} + $1
-            WHERE user_id = $2 AND cafe_id = $3`,
-          [cur.days_requested, cur.user_id, ctx.cafeId],
-        );
+        await refundDeletedLeave(tx, cur.leave_type, cur.days_requested, cur.user_id, ctx.cafeId);
       }
     });
 

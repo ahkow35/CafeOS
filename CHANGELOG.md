@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-19 — Leave balances move into one file
+
+### Summary
+Every read and write of the annual and medical leave balances now goes through one file,
+`src/lib/leaveBalance.ts`, instead of being spread across five API routes. Nothing changes for
+people using the app: the same queries run in the same order and return the same values. This
+prepares later leave changes that need a single place to edit. Rejected alternative: moving only
+the writes and leaving the reads in the routes, which would have kept the balance columns named in
+several places.
+
 ## 2026-11-20 — Bottom menu draws once
 
 ### What people see

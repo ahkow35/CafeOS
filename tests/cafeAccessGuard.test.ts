@@ -14,11 +14,9 @@ const HOME = 'src/lib/cafeAccess.ts';
 // Files that still contain the condition today, each with the reason.
 const ALLOWED: Record<string, string> = {
   'src/app/api/telegram/webhook/route.ts': 'waits for the open change to that route',
-  'src/app/api/admin/users/route.ts': 'listing: shows people whose access is off on purpose',
-  'src/app/api/admin/users/[id]/route.ts': 'listing: shows people whose access is off on purpose',
   'src/app/api/admin/stats/route.ts': 'listing: counts people whose access is off on purpose',
   'src/app/api/super/cafes/route.ts': 'listing: counts members for the super-admin cafe list',
-  'src/app/api/profiles/route.ts': 'listing: already filters on employment_active itself',
+  'src/lib/leaveBalance.ts': 'listing: the roster and profile reads moved here from the routes',
 };
 
 function walk(dir: string): string[] {
