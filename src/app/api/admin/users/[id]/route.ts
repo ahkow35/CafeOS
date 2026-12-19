@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { withTenantTx, sql, query } from '@/lib/db';
+import { withTenantTx, sql } from '@/lib/db';
 import { requireTenantUser, requireOwnerInCafe, AuthError } from '@/lib/auth';
 import {
   parseRole,
@@ -120,7 +120,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
     // Fetch the final merged state (identity from profiles, employment from membership).
     // is_active in the response reflects the per-café employment flag.
-    const { rows: finalRows } = await readMemberWithBalances({ query }, ctx.cafeId, id);
+    const { rows: finalRows } = await readMemberWithBalances(ctx.cafeId, id);
 
     if (finalRows.length === 0) return NextResponse.json({ error: 'User not found' }, { status: 404 });
     const r = finalRows[0];

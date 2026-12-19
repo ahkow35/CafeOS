@@ -3,6 +3,7 @@
  * medical_leave_balance) goes through this file, so the rules about them live in one place.
  * The SQL here was moved out of the API routes unchanged.
  */
+import { sql } from '@/lib/db';
 import type { LeaveStatus } from '@/lib/workflows/leave';
 
 /** Anything with a pg-style query method: a transaction client from withTenantTx. */
@@ -136,8 +137,8 @@ export async function setBalance(tx: BalanceClient, cafeId: string, userId: stri
 }
 
 /** Leave-list projections: each request joined to its requester's name, role and balances. */
-export async function pendingLeaveForOwner(db: BalanceClient, cafeId: string) {
-  return db.query<JoinedLeaveRow>(`
+export async function pendingLeaveForOwner(cafeId: string) {
+  return sql<JoinedLeaveRow>`
             SELECT lr.id, lr.user_id, lr.leave_type, lr.start_date, lr.end_date,
                    lr.days_requested, lr.reason, lr.attachment_url, lr.is_retrospective,
                    lr.status, lr.manager_action_by, lr.manager_action_at,
@@ -150,13 +151,13 @@ export async function pendingLeaveForOwner(db: BalanceClient, cafeId: string) {
               JOIN profiles p ON p.id = lr.user_id
               JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = lr.cafe_id
              WHERE lr.status IN ('pending_manager','pending_owner')
-               AND lr.cafe_id = $1
+               AND lr.cafe_id = ${cafeId}
              ORDER BY lr.created_at ASC
-          `, [cafeId]);
+          `;
 }
 
-export async function pendingLeaveForManager(db: BalanceClient, cafeId: string, userId: string) {
-  return db.query<JoinedLeaveRow>(`
+export async function pendingLeaveForManager(cafeId: string, userId: string) {
+  return sql<JoinedLeaveRow>`
             SELECT lr.id, lr.user_id, lr.leave_type, lr.start_date, lr.end_date,
                    lr.days_requested, lr.reason, lr.attachment_url, lr.is_retrospective,
                    lr.status, lr.manager_action_by, lr.manager_action_at,
@@ -169,14 +170,14 @@ export async function pendingLeaveForManager(db: BalanceClient, cafeId: string, 
               JOIN profiles p ON p.id = lr.user_id
               JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = lr.cafe_id
              WHERE lr.status = 'pending_manager'
-               AND lr.cafe_id = $1
-               AND lr.user_id <> $2
+               AND lr.cafe_id = ${cafeId}
+               AND lr.user_id <> ${userId}
              ORDER BY lr.created_at ASC
-          `, [cafeId, userId]);
+          `;
 }
 
-export async function historyLeaveForOwner(db: BalanceClient, cafeId: string) {
-  return db.query<JoinedLeaveRow>(`
+export async function historyLeaveForOwner(cafeId: string) {
+  return sql<JoinedLeaveRow>`
             SELECT lr.id, lr.user_id, lr.leave_type, lr.start_date, lr.end_date,
                    lr.days_requested, lr.reason, lr.attachment_url, lr.is_retrospective,
                    lr.status, lr.manager_action_by, lr.manager_action_at,
@@ -189,13 +190,13 @@ export async function historyLeaveForOwner(db: BalanceClient, cafeId: string) {
               JOIN profiles p ON p.id = lr.user_id
               JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = lr.cafe_id
              WHERE lr.status IN ('approved','rejected')
-               AND lr.cafe_id = $1
+               AND lr.cafe_id = ${cafeId}
              ORDER BY lr.created_at DESC
-          `, [cafeId]);
+          `;
 }
 
-export async function historyLeaveForManager(db: BalanceClient, cafeId: string) {
-  return db.query<JoinedLeaveRow>(`
+export async function historyLeaveForManager(cafeId: string) {
+  return sql<JoinedLeaveRow>`
             SELECT lr.id, lr.user_id, lr.leave_type, lr.start_date, lr.end_date,
                    lr.days_requested, lr.reason, lr.attachment_url, lr.is_retrospective,
                    lr.status, lr.manager_action_by, lr.manager_action_at,
@@ -208,14 +209,14 @@ export async function historyLeaveForManager(db: BalanceClient, cafeId: string) 
               JOIN profiles p ON p.id = lr.user_id
               JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = lr.cafe_id
              WHERE lr.status IN ('approved','rejected')
-               AND lr.cafe_id = $1
+               AND lr.cafe_id = ${cafeId}
                AND m.role IN ('staff','part_timer')
              ORDER BY lr.created_at DESC
-          `, [cafeId]);
+          `;
 }
 
-export async function allLeave(db: BalanceClient, cafeId: string) {
-  return db.query<JoinedLeaveRow>(`
+export async function allLeave(cafeId: string) {
+  return sql<JoinedLeaveRow>`
         SELECT lr.id, lr.user_id, lr.leave_type, lr.start_date, lr.end_date,
                lr.days_requested, lr.reason, lr.attachment_url, lr.is_retrospective,
                lr.status, lr.manager_action_by, lr.manager_action_at,
@@ -227,9 +228,9 @@ export async function allLeave(db: BalanceClient, cafeId: string) {
           FROM leave_requests lr
           JOIN profiles p ON p.id = lr.user_id
           JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = lr.cafe_id
-         WHERE lr.cafe_id = $1
+         WHERE lr.cafe_id = ${cafeId}
          ORDER BY lr.created_at DESC
-      `, [cafeId]);
+      `;
 }
 
 /** Roster row for the owner's team list and the owner edit's final read. */
@@ -249,34 +250,34 @@ export interface MemberRosterRow {
 }
 
 /** Owner's team list: every active member of the cafe, with balances. */
-export async function listRosterWithBalances(db: BalanceClient, cafeId: string) {
-  return db.query<MemberRosterRow>(`
+export async function listRosterWithBalances(cafeId: string) {
+  return sql<MemberRosterRow>`
       SELECT p.id, p.phone_e164, p.full_name, m.job_title,
              m.role,
              m.annual_leave_balance, m.medical_leave_balance, m.medical_claim_balance, m.hourly_rate,
              m.employment_active AS is_active, p.email, p.created_at
         FROM profiles p
         JOIN cafe_memberships m ON m.user_id = p.id
-       WHERE m.cafe_id = $1
+       WHERE m.cafe_id = ${cafeId}
          AND m.status  = 'active'
        ORDER BY p.full_name ASC
-    `, [cafeId]);
+    `;
 }
 
 /** One active member of the cafe, merged identity + employment, after an owner edit. */
-export async function readMemberWithBalances(db: BalanceClient, cafeId: string, userId: string) {
-  return db.query<Omit<MemberRosterRow, 'role'> & { role: string }>(`
+export async function readMemberWithBalances(cafeId: string, userId: string) {
+  return sql<Omit<MemberRosterRow, 'role'> & { role: string }>`
       SELECT p.id, p.phone_e164, p.full_name,
              m.role, m.job_title,
              m.annual_leave_balance, m.medical_leave_balance, m.medical_claim_balance, m.hourly_rate,
              m.employment_active AS is_active, p.email, p.created_at
         FROM profiles p
         JOIN cafe_memberships m ON m.user_id = p.id
-       WHERE p.id = $1
-         AND m.cafe_id = $2
+       WHERE p.id = ${userId}
+         AND m.cafe_id = ${cafeId}
          AND m.status  = 'active'
        LIMIT 1
-    `, [userId, cafeId]);
+    `;
 }
 
 export interface ProfileListRow {
@@ -294,25 +295,25 @@ export interface ProfileListRow {
 }
 
 /** Roster for the profiles endpoint. Owners also see inactive members. */
-export async function listProfilesWithBalances(db: BalanceClient, cafeId: string, includeInactive: boolean) {
+export async function listProfilesWithBalances(cafeId: string, includeInactive: boolean) {
   return includeInactive
-    ? await db.query<ProfileListRow>(`
+    ? await sql<ProfileListRow>`
           SELECT p.id, p.phone_e164, p.full_name, m.job_title,
                  m.role,
                  m.annual_leave_balance, m.medical_leave_balance, m.hourly_rate,
                  m.employment_active AS is_active, p.email, p.created_at
             FROM profiles p
-            JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = $1
+            JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = ${cafeId}
            ORDER BY p.full_name ASC
-        `, [cafeId])
-    : await db.query<ProfileListRow>(`
+        `
+    : await sql<ProfileListRow>`
           SELECT p.id, p.phone_e164, p.full_name, m.job_title,
                  m.role,
                  m.annual_leave_balance, m.medical_leave_balance, m.hourly_rate,
                  m.employment_active AS is_active, p.email, p.created_at
             FROM profiles p
-            JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = $1
+            JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = ${cafeId}
            WHERE m.employment_active = TRUE AND m.status = 'active'
            ORDER BY p.full_name ASC
-        `, [cafeId]);
+        `;
 }
