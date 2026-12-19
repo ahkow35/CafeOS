@@ -763,16 +763,20 @@ describe('leave entitlement', { skip }, () => {
     assert.equal((await w.pool.query(`SELECT count(*)::int AS n FROM leave_cutover`)).rows[0].n, 1);
   });
 
-  test('re-apply after a rollback keeps a balance the owner set on a hire made during the first freeze', async () => {
+  test('re-apply after a rollback stops, writes nothing and names anyone hired during the first freeze', async () => {
     const w = await legacyWorld();
     await w.pool.query(MIG_B);
-    const hire = await addMember(w.pool, w.s.cafe, 'part_timer'); // old-code hire during the freeze: flagged, legacy default 14
-    const untouched = await addMember(w.pool, w.s.cafe, 'part_timer');
+    const hire = await addMember(w.pool, w.s.cafe, 'part_timer'); // old-code hire during the freeze: flagged
     await w.pool.query(ROLLBACK);
     await w.pool.query(`UPDATE cafe_memberships SET annual_leave_balance = 8 WHERE user_id = $1`, [hire.userId]); // the restored old app
+    await assert.rejects(w.pool.query(MIG_B), (e: Error) => /cut-over stopped, nothing was written/.test(e.message) && e.message.includes(hire.membershipId));
+    assert.equal((await w.pool.query(`SELECT count(*)::int AS n FROM leave_years`)).rows[0].n, 0);
+    assert.equal((await w.pool.query(`SELECT count(*)::int AS n FROM leave_cutover`)).rows[0].n, 0);
+    assert.equal((await w.pool.query(`SELECT count(*)::int AS n FROM pg_trigger WHERE tgname = 'trg_leave_cutover_freeze'`)).rows[0].n, 0);
+    // The documented manual step: confirm the figure (8 here), clear the flag, run again. The figure is kept as typed.
+    await w.pool.query(`UPDATE cafe_memberships SET created_after_cutover = FALSE WHERE user_id = $1`, [hire.userId]);
     await w.pool.query(MIG_B);
-    assert.equal((await remaining(w.s, hire.userId, 'annual', 2026)).rem, 8, 'the eight days survive the re-run');
-    assert.equal((await remaining(w.s, untouched.userId, 'annual', 2026)).rem, 0, 'an untouched default is still not snapshotted');
+    assert.equal((await remaining(w.s, hire.userId, 'annual', 2026)).rem, 8, 'the confirmed eight days are the 2026 balance');
   });
 
   test('rollback rehearsal: apply, roll back, re-apply, with members hired in between by the old code and by the new code', async () => {
@@ -804,13 +808,16 @@ describe('leave entitlement', { skip }, () => {
     // The flag survives the rollback.
     assert.equal((await w.pool.query(`SELECT created_after_cutover FROM cafe_memberships WHERE user_id = $1`, [oldHire.userId])).rows[0].created_after_cutover, true);
 
+    // Both people hired in between are flagged, so the re-run stops and names them, writing nothing.
+    await assert.rejects(w.pool.query(MIG_B), /cut-over stopped, nothing was written/);
+    assert.equal((await w.pool.query(`SELECT count(*)::int AS n FROM leave_years`)).rows[0].n, 0);
+    // The documented manual step: set their starting balances (the new hire's normal 11, the old hire's confirmed 5), clear the flags, run again.
+    await w.pool.query(`UPDATE cafe_memberships SET annual_leave_balance = 11 WHERE user_id = $1`, [newHire]);
+    await w.pool.query(`UPDATE cafe_memberships SET annual_leave_balance = 5 WHERE user_id = $1`, [oldHire.userId]);
+    await w.pool.query(`UPDATE cafe_memberships SET created_after_cutover = FALSE WHERE user_id = ANY($1::uuid[])`, [[newHire, oldHire.userId]]);
     await w.pool.query(MIG_B);
     assert.deepEqual(await recs(w.pool, w.staff.userId), first, 'the snapshot is the same again, the lost adjustment is gone');
-    // Hired in between: normal rule, adjustment 0, never the unused legacy default.
-    const sgToday = (await w.pool.query(`SELECT start_date::text AS d FROM cafe_memberships WHERE user_id = $1`, [oldHire.userId])).rows[0].d;
-    const oldHireAnnual = entitlementFor('annual', 2026, { role: 'staff', startDate: sgToday, annualEntitlement: null, medicalEntitlement: null }, { defaultAnnual: 14, defaultMedical: 14, carryMonths: 3 });
-    assert.deepEqual(await recs(w.pool, oldHire.userId), { annual: [oldHireAnnual, 0], medical: [14, 0] });
-    assert.deepEqual(await recs(w.pool, newHire), { annual: [11, 0], medical: [14, 0] });
     assert.equal((await remaining(w.s, newHire, 'annual', 2026)).rem, 11);
+    assert.equal((await remaining(w.s, oldHire.userId, 'annual', 2026)).rem, 5);
   });
 });

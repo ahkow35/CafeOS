@@ -18,10 +18,13 @@
 --   (c) for EVERY membership (any status) writes its 2026 annual and medical records from the frozen legacy
 --       balance: entitlement by the normal rule (leave_entitlement(), values as they are now), adjustment =
 --       legacy balance - (entitlement - days of its active requests that count to 2026). So Remaining 2026 equals
---       the legacy balance for everyone. A membership flagged created_after_cutover (only possible on a re-run
---       after a rollback) whose legacy balance is still the column default of 14 gets the normal rule with
---       adjustment 0, never its unused legacy default; one whose balance was changed after the rollback keeps
---       that balance like everyone else.
+--       the legacy balance for everyone.
+--   RE-RUN AFTER A ROLLBACK: if anyone was hired between the first freeze and the rollback (their membership is
+--       flagged created_after_cutover), this file STOPS with an error that lists them and writes nothing. Their
+--       legacy balance may be an unused default or a real figure the owner set, and the file cannot tell which,
+--       so it does not guess. With Nyan, set each listed person's legacy annual_leave_balance and
+--       medical_leave_balance to the figure they should start 2026 with, then clear the flag
+--       (UPDATE public.cafe_memberships SET created_after_cutover = FALSE WHERE id IN (...)), then run this file again.
 --   (d) writes the one cut-over record (write-once; time = the moment of the write, just before commit).
 --
 -- Old app after the freeze (the gap before the new app is live, and old previews): leave balance changes and
@@ -66,6 +69,21 @@ BEGIN
         RETURN;
     END IF;
 
+    -- A re-run after a rollback with people hired in between: stop and name them, never guess their balance.
+    DECLARE
+        hired text;
+    BEGIN
+        SELECT string_agg(format('%s / %s (%s, membership %s)', c.slug, p.full_name, m.role, m.id), E'\n' ORDER BY c.slug, p.full_name)
+          INTO hired
+          FROM public.cafe_memberships m
+          JOIN public.cafes c ON c.id = m.cafe_id
+          JOIN public.profiles p ON p.id = m.user_id
+         WHERE m.created_after_cutover;
+        IF hired IS NOT NULL THEN
+            RAISE EXCEPTION 'Leave cut-over stopped, nothing was written: these people were hired between an earlier cut-over and its rollback. Set their starting balances by hand and clear their created_after_cutover flag (see the file header), then run this file again.%', E'\n' || hired;
+        END IF;
+    END;
+
     -- (b)
     EXECUTE $fn$
         CREATE OR REPLACE FUNCTION public.leave_cutover_freeze()
@@ -97,11 +115,8 @@ BEGIN
     -- (c)
     INSERT INTO public.leave_years (cafe_id, user_id, year, kind, entitlement, adjustment)
     SELECT m.cafe_id, m.user_id, 2026, k.kind, ent.v,
-           CASE WHEN m.created_after_cutover
-                     AND (CASE k.kind WHEN 'annual' THEN m.annual_leave_balance ELSE m.medical_leave_balance END) = 14 THEN 0
-                ELSE (CASE k.kind WHEN 'annual' THEN m.annual_leave_balance ELSE m.medical_leave_balance END)
-                     - (ent.v - tk.days)
-           END
+           (CASE k.kind WHEN 'annual' THEN m.annual_leave_balance ELSE m.medical_leave_balance END)
+               - (ent.v - tk.days)
       FROM public.cafe_memberships m
       JOIN public.cafes c ON c.id = m.cafe_id
      CROSS JOIN (VALUES ('annual'), ('medical')) AS k(kind)

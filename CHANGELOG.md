@@ -34,6 +34,8 @@ membership, so past years are never rewritten by a later rule change, double spe
 - Rollback of step 2 (only if the new app did not go live; owner adjustments written by it are lost), one transaction:
   BEGIN; SET LOCAL lock_timeout = '5s'; DROP TRIGGER IF EXISTS trg_leave_cutover_freeze ON public.cafe_memberships;
   DROP FUNCTION IF EXISTS public.leave_cutover_freeze(); DELETE FROM public.leave_years; DELETE FROM public.leave_cutover; COMMIT;
+  Running step 2 again after a rollback stops with an error, writing nothing, if anyone was hired between the first run and
+  the rollback; it lists them. Set their starting balances by hand with Nyan, clear their flag, then run it again (file header).
   The schema step is additive and needs no rollback.
 - There is no super-admin create-café route (self-serve signup, /api/start, is the only place a café is created), so none was changed.
 - Open PR #16 edits src/app/api/start/route.ts: a small conflict there is expected.

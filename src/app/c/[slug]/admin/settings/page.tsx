@@ -47,9 +47,9 @@ export default function AdminSettingsPage() {
 
     const loadRules = useCallback(async () => {
         try {
-            const r = await jsonOrError(await fetch('/api/admin/leave-rules', { cache: 'no-store' })) as {
+            const { rules: r } = await jsonOrError(await fetch('/api/admin/leave-rules', { cache: 'no-store' })) as { rules: {
                 default_annual_entitlement: number; default_medical_entitlement: number; carry_forward_months: number;
-            };
+            } };
             const v = { annual: String(r.default_annual_entitlement), medical: String(r.default_medical_entitlement), carry: String(r.carry_forward_months) };
             setRules(v);
             setSavedRules(v);
