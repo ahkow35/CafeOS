@@ -15,6 +15,7 @@
 ### Why
 Rows were tall and the list had no way to find a person. UI only: no data or API change.
 Rejected: moving Reset PIN/Disable/Remove into the panel too; kept on the row by Nyan's decision.
+
 ## 2026-11-20 — Bottom menu draws once
 
 ### What people see

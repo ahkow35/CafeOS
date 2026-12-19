@@ -63,7 +63,6 @@ export default function AdminStaffPage() {
     const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
     const [openId, setOpenId] = useState<string | null>(null);
 
-
     const isOwner = profile?.role === 'owner';
 
     useEffect(() => {
