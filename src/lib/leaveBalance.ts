@@ -117,6 +117,12 @@ export async function assertCutover(tx: BalanceClient): Promise<void> {
   if (rows.length === 0) throw new LeaveUnavailableError();
 }
 
+/** Locks the café row and refuses when the café is not active: a suspension that committed while we waited for the lock must stop the write. */
+async function lockCafeRow(tx: BalanceClient, cafeId: string, mode: 'SHARE' | 'UPDATE'): Promise<void> {
+  const { rows } = await tx.query<{ status: string }>(`SELECT status FROM cafes WHERE id = $1 FOR ${mode}`, [cafeId]);
+  if (rows[0]?.status !== 'active') throw new ActorChangedError();
+}
+
 /**
  * Starts a leave write: the cut-over check, the café row in shared mode (a rule change waits for us, and we wait
  * for it), then the membership rows of the given people in id order, once each. When `actor` is given, its row is
@@ -129,7 +135,7 @@ export async function lockLeaveWrite(
   actor?: { userId: string; role: string },
 ): Promise<Map<string, LockedMember>> {
   await assertCutover(tx);
-  await tx.query(`SELECT id FROM cafes WHERE id = $1 FOR SHARE`, [cafeId]);
+  await lockCafeRow(tx, cafeId, 'SHARE');
   const ids = [...new Set(userIds)];
   const { rows } = await tx.query<MemberLockSql>(
     `SELECT m.id, m.user_id, p.full_name, m.status, m.employment_active, m.role,
@@ -390,10 +396,11 @@ export async function changeCafeRules(
   clock: string | (() => string) = todayInSingapore,
 ): Promise<CafeRules> {
   await assertCutover(tx);
-  const cafe = await tx.query<RulesSql>(
-    `SELECT default_annual_entitlement, default_medical_entitlement, carry_forward_months FROM cafes WHERE id = $1 FOR UPDATE`,
+  const cafe = await tx.query<RulesSql & { status: string }>(
+    `SELECT status, default_annual_entitlement, default_medical_entitlement, carry_forward_months FROM cafes WHERE id = $1 FOR UPDATE`,
     [cafeId],
   );
+  if (cafe.rows[0]?.status !== 'active') throw new ActorChangedError();
   const old = toRules(cafe.rows[0]);
   const { rows } = await tx.query<MemberLockSql>(
     `SELECT m.id, m.user_id, p.full_name, m.status, m.employment_active, m.role,
@@ -420,7 +427,9 @@ export async function changeCafeRules(
   );
   const year = yearOf(today);
   for (const m of members) {
-    if (next.defaultAnnual !== old.defaultAnnual) await rewriteRecords(tx, cafeId, m.userId, 'annual', year, () => m.terms, next);
+    // A part-timer with no typed annual days follows no café default: whatever their records hold (days kept from an earlier full-time role) stays.
+    const followsAnnualDefault = !(m.terms.role === 'part_timer' && m.terms.annualEntitlement === null);
+    if (next.defaultAnnual !== old.defaultAnnual && followsAnnualDefault) await rewriteRecords(tx, cafeId, m.userId, 'annual', year, () => m.terms, next);
     if (next.defaultMedical !== old.defaultMedical) await rewriteRecords(tx, cafeId, m.userId, 'medical', year, () => m.terms, next);
   }
   return next;
@@ -429,7 +438,7 @@ export async function changeCafeRules(
 /** Takes the café row in shared mode, for a write that creates a member (so a rule change waits for it and it waits for a rule change). */
 export async function lockCafeShared(tx: BalanceClient, cafeId: string): Promise<void> {
   await assertCutover(tx);
-  await tx.query(`SELECT id FROM cafes WHERE id = $1 FOR SHARE`, [cafeId]);
+  await lockCafeRow(tx, cafeId, 'SHARE');
 }
 
 /** Staff creation: the café row (shared) and the acting owner's membership row, whose role and access are re-checked after the locks. */

@@ -556,6 +556,48 @@ describe('leave entitlement', { skip }, () => {
     assert.deepEqual(placed, { countedYear: 2028, carriedDays: 14 });
   });
 
+  test('a part-timer who kept days from a full-time role keeps them when the café default for annual leave changes', async () => {
+    const pool = await freshDb();
+    const s = await seedCafe(pool, { annual: 14 });
+    const m = await addMember(pool, s.cafe, 'staff');
+    await inTx(pool, s.owner, async (tx) => {
+      const mem = (await lockLeaveWrite(bc(tx), s.cafe, [s.owner, m.userId], OWNER(s))).get(m.userId)!;
+      await changeMemberTerms(bc(tx), { cafeId: s.cafe, member: mem, change: { role: 'part_timer' }, today: '2027-01-15' });
+    });
+    assert.equal((await remaining(s, m.userId, 'annual', 2027)).rem, 14, 'the role edit keeps this year');
+    await inTx(pool, s.owner, (tx) => changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, OWNER(s), '2027-02-01'));
+    assert.equal((await remaining(s, m.userId, 'annual', 2027)).rem, 14, 'the café default does not apply to a part-timer');
+    await submit(s, m.userId, 'part_timer', { start: '2027-03-01', days: 1, today: '2027-02-01' });
+  });
+
+  test('a café suspended while a write waits for the café lock refuses the write', async () => {
+    const pool = await freshDb();
+    const s = await seedCafe(pool, { annual: 14 });
+    const m = await addMember(pool, s.cafe, 'staff');
+    const url = (pool as unknown as { options: { connectionString: string } }).options.connectionString;
+    const attempts: Array<[string, (tx: Client) => Promise<unknown>]> = [
+      ['rules change', (tx) => changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, OWNER(s), '2027-02-01')],
+      ['leave write', (tx) => lockLeaveWrite(bc(tx), s.cafe, [s.owner], OWNER(s))],
+      ['member creation', (tx) => lockMemberCreation(bc(tx), s.cafe, OWNER(s))],
+      ['shared café lock', (tx) => lockCafeShared(bc(tx), s.cafe)],
+    ];
+    for (const [name, run] of attempts) {
+      await pool.query(`UPDATE cafes SET status = 'active' WHERE id = $1`, [s.cafe]);
+      const suspender = new Client({ connectionString: url });
+      await suspender.connect();
+      clients.push(suspender);
+      await suspender.query('BEGIN');
+      await suspender.query(`UPDATE cafes SET status = 'suspended' WHERE id = $1`, [s.cafe]); // super-admin suspension, not yet committed
+      const attempt = inTx(pool, s.owner, run).then(() => 'wrote', (e) => e);
+      await waitForBlocked(pool, 'FROM cafes');
+      await suspender.query('COMMIT');
+      const result = await attempt;
+      assert.ok(result instanceof ActorChangedError, `${name}: expected ActorChangedError, got ${String(result)}`);
+    }
+    assert.equal((await pool.query(`SELECT default_annual_entitlement AS a FROM cafes WHERE id = $1`, [s.cafe])).rows[0].a, 14);
+    void m;
+  });
+
   test('the start date can only be cleared on a membership that existed before the cut-over', async () => {
     const pool = await freshDb();
     const s = await seedCafe(pool);
@@ -719,6 +761,18 @@ describe('leave entitlement', { skip }, () => {
     await runner.query(MIG_B); // must return without waiting for the blocker (it would time out after 5 seconds otherwise)
     await blocker.query('COMMIT');
     assert.equal((await w.pool.query(`SELECT count(*)::int AS n FROM leave_cutover`)).rows[0].n, 1);
+  });
+
+  test('re-apply after a rollback keeps a balance the owner set on a hire made during the first freeze', async () => {
+    const w = await legacyWorld();
+    await w.pool.query(MIG_B);
+    const hire = await addMember(w.pool, w.s.cafe, 'part_timer'); // old-code hire during the freeze: flagged, legacy default 14
+    const untouched = await addMember(w.pool, w.s.cafe, 'part_timer');
+    await w.pool.query(ROLLBACK);
+    await w.pool.query(`UPDATE cafe_memberships SET annual_leave_balance = 8 WHERE user_id = $1`, [hire.userId]); // the restored old app
+    await w.pool.query(MIG_B);
+    assert.equal((await remaining(w.s, hire.userId, 'annual', 2026)).rem, 8, 'the eight days survive the re-run');
+    assert.equal((await remaining(w.s, untouched.userId, 'annual', 2026)).rem, 0, 'an untouched default is still not snapshotted');
   });
 
   test('rollback rehearsal: apply, roll back, re-apply, with members hired in between by the old code and by the new code', async () => {

@@ -10,6 +10,15 @@ export interface LeaveFiguresReply {
 }
 
 /**
+ * What to keep on screen when a fetch starts for `date`: a reply is kept only while it answers for that same date and
+ * is being reloaded. Moving to another date drops it, so returning to an earlier date never revives its old reply
+ * before the fresh one arrives.
+ */
+export function keepReplyForFetch<T extends { forDate: string }>(prev: T | null, date: string): T | null {
+  return prev && prev.forDate === date ? prev : null;
+}
+
+/**
  * The signed-in person's own leave figures for a request starting on `date` (today when empty), from the server,
  * which is also what the submit checks against. A late reply for an older date is dropped, never shown.
  * `date` is the date the figures answer for, so callers can tell when what is on screen is for a different date.
@@ -18,6 +27,12 @@ export function useLeaveFigures(date: string) {
   const [data, setData] = useState<(LeaveFiguresReply & { forDate: string }) | null>(null);
   const [error, setError] = useState('');
   const [tick, setTick] = useState(0);
+  // Moving to another date drops the old reply during render (not in an effect), so no frame shows it for the new date.
+  const [seenDate, setSeenDate] = useState(date);
+  if (seenDate !== date) {
+    setSeenDate(date);
+    setData((prev) => keepReplyForFetch(prev, date));
+  }
 
   useEffect(() => {
     let cancelled = false;

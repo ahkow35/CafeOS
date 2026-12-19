@@ -19,7 +19,9 @@
 --       balance: entitlement by the normal rule (leave_entitlement(), values as they are now), adjustment =
 --       legacy balance - (entitlement - days of its active requests that count to 2026). So Remaining 2026 equals
 --       the legacy balance for everyone. A membership flagged created_after_cutover (only possible on a re-run
---       after a rollback) gets the normal rule with adjustment 0, never its unused legacy default.
+--       after a rollback) whose legacy balance is still the column default of 14 gets the normal rule with
+--       adjustment 0, never its unused legacy default; one whose balance was changed after the rollback keeps
+--       that balance like everyone else.
 --   (d) writes the one cut-over record (write-once; time = the moment of the write, just before commit).
 --
 -- Old app after the freeze (the gap before the new app is live, and old previews): leave balance changes and
@@ -95,7 +97,8 @@ BEGIN
     -- (c)
     INSERT INTO public.leave_years (cafe_id, user_id, year, kind, entitlement, adjustment)
     SELECT m.cafe_id, m.user_id, 2026, k.kind, ent.v,
-           CASE WHEN m.created_after_cutover THEN 0
+           CASE WHEN m.created_after_cutover
+                     AND (CASE k.kind WHEN 'annual' THEN m.annual_leave_balance ELSE m.medical_leave_balance END) = 14 THEN 0
                 ELSE (CASE k.kind WHEN 'annual' THEN m.annual_leave_balance ELSE m.medical_leave_balance END)
                      - (ent.v - tk.days)
            END

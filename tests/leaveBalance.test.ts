@@ -50,7 +50,7 @@ test('dates outside the allowed range are refused before any balance is read', a
 });
 
 test('the lock order is: cut-over check, café row (shared), memberships in id order (FOR UPDATE)', async () => {
-  const tx = fakeTx({ 'FROM leave_cutover': [{ '?column?': 1 }], 'FROM cafe_memberships m': [] });
+  const tx = fakeTx({ 'FROM leave_cutover': [{ '?column?': 1 }], 'FOR SHARE': [{ status: 'active' }], 'FROM cafe_memberships m': [] });
   await lockLeaveWrite(tx, 'c1', ['u2', 'u1', 'u2']);
   assert.match(tx.calls[0].text, /leave_cutover/);
   assert.match(tx.calls[1].text, /FROM cafes WHERE id = \$1 FOR SHARE/);
@@ -68,12 +68,16 @@ test('with no cut-over record every leave write is refused and nothing else runs
 
 test('the acting user is re-checked after the locks', async () => {
   const row = (role: string, status = 'active') => ({ id: 'm1', user_id: 'u1', full_name: 'A', status, employment_active: true, role, start_date: null, annual_entitlement: null, medical_entitlement: null });
-  const ok = fakeTx({ 'FROM leave_cutover': [{ x: 1 }], 'FROM cafe_memberships m': [row('owner')] });
+  const cafe = { 'FOR SHARE': [{ status: 'active' }] };
+  const ok = fakeTx({ ...cafe, 'FROM leave_cutover': [{ x: 1 }], 'FROM cafe_memberships m': [row('owner')] });
   assert.ok((await lockLeaveWrite(ok, 'c1', ['u1'], { userId: 'u1', role: 'owner' })).get('u1'));
-  const demoted = fakeTx({ 'FROM leave_cutover': [{ x: 1 }], 'FROM cafe_memberships m': [row('staff')] });
+  const demoted = fakeTx({ ...cafe, 'FROM leave_cutover': [{ x: 1 }], 'FROM cafe_memberships m': [row('staff')] });
   await assert.rejects(lockLeaveWrite(demoted, 'c1', ['u1'], { userId: 'u1', role: 'owner' }), ActorChangedError);
-  const gone = fakeTx({ 'FROM leave_cutover': [{ x: 1 }], 'FROM cafe_memberships m': [] });
+  const gone = fakeTx({ ...cafe, 'FROM leave_cutover': [{ x: 1 }], 'FROM cafe_memberships m': [] });
   await assert.rejects(lockLeaveWrite(gone, 'c1', ['u1'], { userId: 'u1', role: 'owner' }), ActorChangedError);
+  const suspended = fakeTx({ 'FOR SHARE': [{ status: 'suspended' }], 'FROM leave_cutover': [{ x: 1 }], 'FROM cafe_memberships m': [row('owner')] });
+  await assert.rejects(lockLeaveWrite(suspended, 'c1', ['u1'], { userId: 'u1', role: 'owner' }), ActorChangedError);
+  assert.ok(!suspended.calls.some((c) => /FROM cafe_memberships m/.test(c.text)), 'a suspended café stops the write before any membership is locked');
 });
 
 test('setEmployment passes the employment fields in a fixed parameter order and no longer touches leave balances', async () => {
