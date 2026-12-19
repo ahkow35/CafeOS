@@ -9,6 +9,7 @@ import {
   parseMoney,
   ValidationError,
 } from '@/lib/validators';
+import { setBalance, readMemberWithBalances, type EmploymentUpdate } from '@/lib/leaveBalance';
 
 export const runtime = 'nodejs';
 
@@ -57,14 +58,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     // active flag) is café-scoped and written to cafe_memberships — an owner can
     // only change a person's terms in THEIR café. Only full_name is global identity.
     const identityUpdate: { full_name?: string } = {};
-    const employmentUpdate: {
-      job_title?: string | null;
-      annual_leave_balance?: number;
-      medical_leave_balance?: number;
-      medical_claim_balance?: number;
-      hourly_rate?: number | null;
-      employment_active?: boolean;
-    } = {};
+    const employmentUpdate: EmploymentUpdate = {};
 
     let newRole: 'staff' | 'manager' | 'owner' | 'part_timer' | undefined;
 
@@ -112,28 +106,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
       // Café-scoped employment fields — scoped to (cafe_id, user_id).
       if (hasEmployment) {
-        await tx.query(
-          `UPDATE cafe_memberships SET
-            job_title             = CASE WHEN $1::boolean THEN $2 ELSE job_title END,
-            annual_leave_balance  = COALESCE($3, annual_leave_balance),
-            medical_leave_balance = COALESCE($4, medical_leave_balance),
-            medical_claim_balance = COALESCE($8::numeric, medical_claim_balance),
-            hourly_rate           = CASE WHEN $5::boolean THEN $6 ELSE hourly_rate END,
-            employment_active     = COALESCE($7, employment_active)
-           WHERE cafe_id = $9 AND user_id = $10`,
-          [
-            'job_title' in employmentUpdate,
-            employmentUpdate.job_title ?? null,
-            employmentUpdate.annual_leave_balance ?? null,
-            employmentUpdate.medical_leave_balance ?? null,
-            'hourly_rate' in employmentUpdate,
-            employmentUpdate.hourly_rate ?? null,
-            employmentUpdate.employment_active ?? null,
-            employmentUpdate.medical_claim_balance === undefined ? null : employmentUpdate.medical_claim_balance.toFixed(2),
-            ctx.cafeId,
-            id,
-          ],
-        );
+        await setBalance(tx, ctx.cafeId, id, employmentUpdate);
       }
 
       // Global identity — full_name only.
@@ -147,31 +120,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
     // Fetch the final merged state (identity from profiles, employment from membership).
     // is_active in the response reflects the per-café employment flag.
-    const { rows: finalRows } = await sql<{
-      id: string;
-      phone_e164: string;
-      full_name: string;
-      job_title: string | null;
-      role: string;
-      annual_leave_balance: number;
-      medical_leave_balance: number;
-      medical_claim_balance: string;
-      hourly_rate: string | null;
-      is_active: boolean;
-      email: string | null;
-      created_at: string;
-    }>`
-      SELECT p.id, p.phone_e164, p.full_name,
-             m.role, m.job_title,
-             m.annual_leave_balance, m.medical_leave_balance, m.medical_claim_balance, m.hourly_rate,
-             m.employment_active AS is_active, p.email, p.created_at
-        FROM profiles p
-        JOIN cafe_memberships m ON m.user_id = p.id
-       WHERE p.id = ${id}
-         AND m.cafe_id = ${ctx.cafeId}
-         AND m.status  = 'active'
-       LIMIT 1
-    `;
+    const { rows: finalRows } = await readMemberWithBalances(ctx.cafeId, id);
 
     if (finalRows.length === 0) return NextResponse.json({ error: 'User not found' }, { status: 404 });
     const r = finalRows[0];

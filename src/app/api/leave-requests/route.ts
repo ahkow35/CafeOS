@@ -2,43 +2,27 @@ import { NextResponse, after } from 'next/server';
 import { sql, withTenantTx } from '@/lib/db';
 import { requireTenantUser, requireManagerInCafe, AuthError } from '@/lib/auth';
 import { ValidationError } from '@/lib/validators';
-import type { LeaveStatus } from '@/lib/workflows/leave';
 import { notifyLeaveSubmitted } from '@/lib/notifications';
 import { isValidOwnAttachmentUrl } from '@/lib/storage';
 import { todayInSingapore } from '@/lib/dateUtils';
+import {
+  lockMembershipForLeave,
+  balanceFor,
+  debitLeave,
+  pendingLeaveForOwner,
+  pendingLeaveForManager,
+  historyLeaveForOwner,
+  historyLeaveForManager,
+  allLeave,
+  type LeaveRow,
+  type JoinedLeaveRow,
+} from '@/lib/leaveBalance';
 
 export const runtime = 'nodejs';
 
 const LEAVE_TYPES = ['annual', 'medical'] as const;
 type LeaveType = (typeof LEAVE_TYPES)[number];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-interface LeaveRow {
-  id: string;
-  user_id: string;
-  leave_type: LeaveType;
-  start_date: string;
-  end_date: string;
-  days_requested: number;
-  reason: string | null;
-  attachment_url: string | null;
-  is_retrospective: boolean;
-  status: LeaveStatus;
-  manager_action_by: string | null;
-  manager_action_at: string | null;
-  owner_action_by: string | null;
-  owner_action_at: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-interface JoinedLeaveRow extends LeaveRow {
-  profile_full_name: string;
-  profile_phone_e164: string;
-  profile_role: 'staff' | 'manager' | 'owner' | 'part_timer';
-  profile_annual_balance: number;
-  profile_medical_balance: number;
-}
 
 /**
  * Replace the raw Vercel Blob URL with the gated read route so the durable
@@ -107,39 +91,8 @@ export async function GET(req: Request) {
       // Owners see both pending stages (they can approve directly).
       // Managers only see pending_manager and never their own requests.
       const { rows } = ctx.role === 'owner'
-        ? await sql<JoinedLeaveRow>`
-            SELECT lr.id, lr.user_id, lr.leave_type, lr.start_date, lr.end_date,
-                   lr.days_requested, lr.reason, lr.attachment_url, lr.is_retrospective,
-                   lr.status, lr.manager_action_by, lr.manager_action_at,
-                   lr.owner_action_by, lr.owner_action_at, lr.created_at, lr.updated_at,
-                   p.full_name AS profile_full_name, p.phone_e164 AS profile_phone_e164,
-                   m.role AS profile_role,
-                   m.annual_leave_balance AS profile_annual_balance,
-                   m.medical_leave_balance AS profile_medical_balance
-              FROM leave_requests lr
-              JOIN profiles p ON p.id = lr.user_id
-              JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = lr.cafe_id
-             WHERE lr.status IN ('pending_manager','pending_owner')
-               AND lr.cafe_id = ${ctx.cafeId}
-             ORDER BY lr.created_at ASC
-          `
-        : await sql<JoinedLeaveRow>`
-            SELECT lr.id, lr.user_id, lr.leave_type, lr.start_date, lr.end_date,
-                   lr.days_requested, lr.reason, lr.attachment_url, lr.is_retrospective,
-                   lr.status, lr.manager_action_by, lr.manager_action_at,
-                   lr.owner_action_by, lr.owner_action_at, lr.created_at, lr.updated_at,
-                   p.full_name AS profile_full_name, p.phone_e164 AS profile_phone_e164,
-                   m.role AS profile_role,
-                   m.annual_leave_balance AS profile_annual_balance,
-                   m.medical_leave_balance AS profile_medical_balance
-              FROM leave_requests lr
-              JOIN profiles p ON p.id = lr.user_id
-              JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = lr.cafe_id
-             WHERE lr.status = 'pending_manager'
-               AND lr.cafe_id = ${ctx.cafeId}
-               AND lr.user_id <> ${ctx.userId}
-             ORDER BY lr.created_at ASC
-          `;
+        ? await pendingLeaveForOwner(ctx.cafeId)
+        : await pendingLeaveForManager(ctx.cafeId, ctx.userId);
       return NextResponse.json({
         requests: rows.map((r: JoinedLeaveRow) => ({
           ...gateAttachment(r),
@@ -157,39 +110,8 @@ export async function GET(req: Request) {
     if (scope === 'history') {
       requireManagerInCafe(ctx);
       const { rows } = ctx.role === 'owner'
-        ? await sql<JoinedLeaveRow>`
-            SELECT lr.id, lr.user_id, lr.leave_type, lr.start_date, lr.end_date,
-                   lr.days_requested, lr.reason, lr.attachment_url, lr.is_retrospective,
-                   lr.status, lr.manager_action_by, lr.manager_action_at,
-                   lr.owner_action_by, lr.owner_action_at, lr.created_at, lr.updated_at,
-                   p.full_name AS profile_full_name, p.phone_e164 AS profile_phone_e164,
-                   m.role AS profile_role,
-                   m.annual_leave_balance AS profile_annual_balance,
-                   m.medical_leave_balance AS profile_medical_balance
-              FROM leave_requests lr
-              JOIN profiles p ON p.id = lr.user_id
-              JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = lr.cafe_id
-             WHERE lr.status IN ('approved','rejected')
-               AND lr.cafe_id = ${ctx.cafeId}
-             ORDER BY lr.created_at DESC
-          `
-        : await sql<JoinedLeaveRow>`
-            SELECT lr.id, lr.user_id, lr.leave_type, lr.start_date, lr.end_date,
-                   lr.days_requested, lr.reason, lr.attachment_url, lr.is_retrospective,
-                   lr.status, lr.manager_action_by, lr.manager_action_at,
-                   lr.owner_action_by, lr.owner_action_at, lr.created_at, lr.updated_at,
-                   p.full_name AS profile_full_name, p.phone_e164 AS profile_phone_e164,
-                   m.role AS profile_role,
-                   m.annual_leave_balance AS profile_annual_balance,
-                   m.medical_leave_balance AS profile_medical_balance
-              FROM leave_requests lr
-              JOIN profiles p ON p.id = lr.user_id
-              JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = lr.cafe_id
-             WHERE lr.status IN ('approved','rejected')
-               AND lr.cafe_id = ${ctx.cafeId}
-               AND m.role IN ('staff','part_timer')
-             ORDER BY lr.created_at DESC
-          `;
+        ? await historyLeaveForOwner(ctx.cafeId)
+        : await historyLeaveForManager(ctx.cafeId);
       return NextResponse.json({
         requests: rows.map((r: JoinedLeaveRow) => ({
           ...gateAttachment(r),
@@ -207,21 +129,7 @@ export async function GET(req: Request) {
     if (scope === 'all') {
       requireManagerInCafe(ctx);
       if (ctx.role !== 'owner') throw new AuthError('forbidden', 'Owner access required');
-      const { rows } = await sql<JoinedLeaveRow>`
-        SELECT lr.id, lr.user_id, lr.leave_type, lr.start_date, lr.end_date,
-               lr.days_requested, lr.reason, lr.attachment_url, lr.is_retrospective,
-               lr.status, lr.manager_action_by, lr.manager_action_at,
-               lr.owner_action_by, lr.owner_action_at, lr.created_at, lr.updated_at,
-               p.full_name AS profile_full_name, p.phone_e164 AS profile_phone_e164,
-               m.role AS profile_role,
-               m.annual_leave_balance AS profile_annual_balance,
-               m.medical_leave_balance AS profile_medical_balance
-          FROM leave_requests lr
-          JOIN profiles p ON p.id = lr.user_id
-          JOIN cafe_memberships m ON m.user_id = p.id AND m.cafe_id = lr.cafe_id
-         WHERE lr.cafe_id = ${ctx.cafeId}
-         ORDER BY lr.created_at DESC
-      `;
+      const { rows } = await allLeave(ctx.cafeId);
       return NextResponse.json({
         requests: rows.map((r: JoinedLeaveRow) => ({
           ...gateAttachment(r),
@@ -301,30 +209,15 @@ export async function POST(req: Request) {
       ctx.role === 'owner' ? 'approved' :
       ctx.role === 'manager' ? 'pending_owner' : 'pending_manager';
 
-    const balanceCol = leave_type === 'annual' ? 'annual_leave_balance' : 'medical_leave_balance';
-
     // All checks run inside the transaction with a FOR UPDATE lock on the caller's
     // membership row (café-scoped balances live there now). This serializes
     // concurrent submissions for the same user, preventing overdraw and overlaps.
     const { created, requesterName } = await withTenantTx(ctx, async (tx) => {
-      const { rows: balRows } = await tx.query<{
-        full_name: string;
-        annual_leave_balance: number;
-        medical_leave_balance: number;
-      }>(
-        `SELECT p.full_name, m.annual_leave_balance, m.medical_leave_balance
-           FROM cafe_memberships m
-           JOIN profiles p ON p.id = m.user_id
-          WHERE m.user_id = $1 AND m.cafe_id = $2
-          FOR UPDATE OF m`,
-        [ctx.userId, ctx.cafeId],
-      );
+      const { rows: balRows } = await lockMembershipForLeave(tx, ctx.userId, ctx.cafeId);
       if (balRows.length === 0) throw new AuthError('unauthorized', 'Membership not found');
       const balRow = balRows[0];
 
-      const currentBalance = leave_type === 'annual'
-        ? balRow.annual_leave_balance
-        : balRow.medical_leave_balance;
+      const currentBalance = balanceFor(balRow, leave_type);
       if (days > currentBalance) {
         throw new ValidationError(
           `Insufficient ${leave_type} leave balance. Requested ${days}, available ${currentBalance}.`,
@@ -350,11 +243,7 @@ export async function POST(req: Request) {
         );
       }
 
-      await tx.query(
-        `UPDATE cafe_memberships SET ${balanceCol} = ${balanceCol} - $1
-          WHERE user_id = $2 AND cafe_id = $3`,
-        [days, ctx.userId, ctx.cafeId],
-      );
+      await debitLeave(tx, leave_type, days, ctx.userId, ctx.cafeId);
 
       const insert = await tx.query<LeaveRow>(
         `INSERT INTO leave_requests

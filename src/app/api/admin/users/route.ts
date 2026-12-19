@@ -10,23 +10,11 @@ import {
   parseHourlyRate,
   ValidationError,
 } from '@/lib/validators';
+import { listRosterWithBalances, type MemberRosterRow } from '@/lib/leaveBalance';
 
 export const runtime = 'nodejs';
 
-interface ProfileRow {
-  id: string;
-  phone_e164: string;
-  full_name: string;
-  job_title: string | null;
-  role: 'staff' | 'manager' | 'owner' | 'part_timer'; // per-cafe role from cafe_memberships
-  annual_leave_balance: number;
-  medical_leave_balance: number;
-  medical_claim_balance: string;
-  hourly_rate: string | null;
-  is_active: boolean;
-  email: string | null;
-  created_at: string;
-}
+type ProfileRow = MemberRosterRow;
 
 function serialise(r: ProfileRow) {
   return {
@@ -43,17 +31,7 @@ export async function GET() {
 
     // Return only members of this cafe. Employment fields (job title, leave, pay,
     // active) are café-scoped and come from cafe_memberships; identity from profiles.
-    const { rows } = await sql<ProfileRow>`
-      SELECT p.id, p.phone_e164, p.full_name, m.job_title,
-             m.role,
-             m.annual_leave_balance, m.medical_leave_balance, m.medical_claim_balance, m.hourly_rate,
-             m.employment_active AS is_active, p.email, p.created_at
-        FROM profiles p
-        JOIN cafe_memberships m ON m.user_id = p.id
-       WHERE m.cafe_id = ${ctx.cafeId}
-         AND m.status  = 'active'
-       ORDER BY p.full_name ASC
-    `;
+    const { rows } = await listRosterWithBalances(ctx.cafeId);
     return NextResponse.json({ users: rows.map(serialise) });
   } catch (e) {
     if (e instanceof AuthError) {
