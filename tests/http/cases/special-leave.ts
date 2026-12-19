@@ -1,7 +1,7 @@
 /** Special Leave: café-defined types, the document rule, the approval chain, and that no balance ever moves. */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { api, env, newMember, row, rows, fakePhone, nextYear, type Person } from '../harness';
+import { api, env, newMember, row, rows, fakePhone, nextYear, leaveYear, remainingOf, type Person } from '../harness';
 import { byId, expectStatus } from './util';
 import { todayInSingapore } from '../../../src/lib/dateUtils';
 
@@ -17,21 +17,19 @@ async function makeType(cafeId: string, name: string, active = true): Promise<st
   return r!.id;
 }
 
-/** A fresh member with known balances. */
+/** A fresh member with known entitlements (typed on the person), so Remaining starts at ANNUAL and MEDICAL. */
 async function member(role: 'staff' | 'manager' | 'owner' | 'part_timer' = 'staff'): Promise<Person> {
   const who = await newMember(role);
-  await row(`UPDATE cafe_memberships SET annual_leave_balance = $1, medical_leave_balance = $2 WHERE user_id = $3 AND cafe_id = $4`,
+  await row(`UPDATE cafe_memberships SET annual_entitlement = $1, medical_entitlement = $2 WHERE user_id = $3 AND cafe_id = $4`,
     [ANNUAL, MEDICAL, who.id, env.cafe1]);
   return who;
 }
 
 async function balances(who: Person): Promise<[number, number]> {
-  const r = await row<{ a: number; m: number }>(
-    `SELECT annual_leave_balance AS a, medical_leave_balance AS m FROM cafe_memberships WHERE user_id = $1 AND cafe_id = $2`, [who.id, env.cafe1]);
-  return [r!.a, r!.m];
+  return [await remainingOf(who.id, 'annual'), await remainingOf(who.id, 'medical')];
 }
 
-function apply(who: Person, typeId: string | null, extra: Record<string, unknown> = {}, y = nextYear()) {
+function apply(who: Person, typeId: string | null, extra: Record<string, unknown> = {}, y = leaveYear()) {
   return api('POST', '/api/leave-requests', {
     as: who,
     body: { leave_type: 'special', special_leave_type_id: typeId, start_date: `${y}-06-01`, end_date: `${y}-06-03`, attachment_url: docFor(who), ...extra },
@@ -54,7 +52,7 @@ export function specialLeaveCases(): void {
     test('a long special leave has no cap', async () => {
       const who = await member();
       const type = await makeType(env.cafe1, `Long ${nextYear()}`);
-      const y = nextYear();
+      const y = leaveYear();
       expectStatus(await apply(who, type, { start_date: `${y}-01-01`, end_date: `${y}-03-31` }), 201); // 90 days, balances are 9 and 5
       assert.deepEqual(await balances(who), [ANNUAL, MEDICAL]);
     });
@@ -90,7 +88,7 @@ export function specialLeaveCases(): void {
       assert.equal(gone.json.error, 'This special leave type has been retired');
 
       // A type id on annual or medical leave is refused too.
-      const y = nextYear();
+      const y = leaveYear();
       expectStatus(await api('POST', '/api/leave-requests', { as: who, body: { leave_type: 'annual', special_leave_type_id: mine, start_date: `${y}-05-01`, end_date: `${y}-05-01` } }), 400);
 
       const after = await row<{ n: string }>(`SELECT COUNT(*) AS n FROM leave_requests WHERE user_id = $1`, [who.id]);
@@ -101,7 +99,7 @@ export function specialLeaveCases(): void {
     test('overlap with an existing request is still refused', async () => {
       const who = await member();
       const type = await makeType(env.cafe1, `Overlap ${nextYear()}`);
-      const y = nextYear();
+      const y = leaveYear();
       expectStatus(await apply(who, type, {}, y), 201);
       expectStatus(await apply(who, type, { start_date: `${y}-06-03`, end_date: `${y}-06-04` }, y), 400);
     });
@@ -175,7 +173,7 @@ export function specialLeaveCases(): void {
 
     test('annual leave still takes days off and gives them back', async () => {
       const who = await member();
-      const y = nextYear();
+      const y = leaveYear();
       const r = await api('POST', '/api/leave-requests', { as: who, body: { leave_type: 'annual', start_date: `${y}-05-01`, end_date: `${y}-05-02` } });
       expectStatus(r, 201);
       assert.deepEqual(await balances(who), [ANNUAL - 2, MEDICAL]);

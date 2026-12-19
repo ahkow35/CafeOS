@@ -19,6 +19,7 @@ import { timesheetEntryCases } from './cases/timesheet-entries';
 import { timesheetRuleCases } from './cases/timesheet-rules';
 import { leaveCases } from './cases/leave';
 import { specialLeaveCases } from './cases/special-leave';
+import { leaveEntitlementCases } from './cases/leave-entitlement';
 import { claimCases } from './cases/claims';
 import { taskCases } from './cases/tasks';
 import { cafeStatusCases } from './cases/cafe-status';
@@ -40,6 +41,7 @@ describe('http workflows', { skip }, () => {
   timesheetRuleCases();
   leaveCases();
   specialLeaveCases();
+  leaveEntitlementCases();
   claimCases();
   taskCases();
   cafeStatusCases();

@@ -1,7 +1,7 @@
 /** Leave: applying, the two-stage approval, cancel/delete, and the balance after each. */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { api, env, newMember, row, nextYear, type Person, type Role } from '../harness';
+import { api, env, newMember, row, leaveYear, thisYear, remainingOf, type Person, type Role } from '../harness';
 import { byId, expectStatus, refuse, stampIs, type Cell } from './util';
 
 type Status = 'pending_manager' | 'pending_owner' | 'approved' | 'rejected';
@@ -9,22 +9,19 @@ const STATUSES: Status[] = ['pending_manager', 'pending_owner', 'approved', 'rej
 const DAYS = 2;
 const START_BALANCE = 14;
 
-export const annual = async (userId: string): Promise<number> =>
-  (await row(`SELECT annual_leave_balance AS b FROM cafe_memberships WHERE user_id = $1 AND cafe_id = $2`, [userId, env.cafe1]))!.b;
+/** Remaining annual leave in the year these tests book into (see harness.remainingOf). */
+export const annual = (userId: string): Promise<number> => remainingOf(userId, 'annual', leaveYear());
 
-/** A leave request in the given status for a fresh requester, with the balance the routes would have left. */
+/** A leave request in the given status for a fresh requester. Remaining is derived, so a rejected request simply holds no days. */
 export async function seedLeave(status: Status, role: Role = 'staff'): Promise<{ id: string; who: Person }> {
   const who = await newMember(role);
-  const held = status !== 'rejected'; // a rejected request has already been refunded
-  await row(`UPDATE cafe_memberships SET annual_leave_balance = $1 WHERE user_id = $2 AND cafe_id = $3`,
-    [START_BALANCE - (held ? DAYS : 0), who.id, env.cafe1]);
-  const y = nextYear();
+  const y = leaveYear();
   const r = await row<{ id: string }>(
     `INSERT INTO leave_requests (cafe_id, user_id, leave_type, start_date, end_date, days_requested, status,
-                                 manager_action_by, owner_action_by)
-     VALUES ($1, $2, 'annual', $3, $4, $5, $6, $7, $8) RETURNING id`,
+                                 manager_action_by, owner_action_by, counted_year)
+     VALUES ($1, $2, 'annual', $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
     [env.cafe1, who.id, `${y}-03-10`, `${y}-03-11`, DAYS, status,
-      status === 'pending_owner' ? env.people.manager.id : null, status === 'approved' ? env.people.owner.id : null],
+      status === 'pending_owner' ? env.people.manager.id : null, status === 'approved' ? env.people.owner.id : null, y],
   );
   return { id: r!.id, who };
 }
@@ -53,7 +50,7 @@ export function leaveCases(): void {
     for (const [role, status, stamp] of START) {
       test(`${role} applies for 3 days -> ${status}, balance ${START_BALANCE} -> ${START_BALANCE - 3}`, async () => {
         const who = await newMember(role);
-        const y = nextYear();
+        const y = leaveYear();
         const r = await api('POST', '/api/leave-requests', { as: who, body: { leave_type: 'annual', start_date: `${y}-05-01`, end_date: `${y}-05-03` } });
         expectStatus(r, 201);
         const stored = await byId('leave_requests', r.json.request.id);
@@ -64,17 +61,33 @@ export function leaveCases(): void {
       });
     }
 
-    test('a start date in the past is flagged retrospective but still deducts', async () => {
+    test('a start date in the past is flagged retrospective but still deducts, from the year it falls in', async () => {
       const who = await newMember('staff');
-      const r = await api('POST', '/api/leave-requests', { as: who, body: { leave_type: 'annual', start_date: '2020-01-06', end_date: '2020-01-06' } });
+      const y = thisYear();
+      const r = await api('POST', '/api/leave-requests', { as: who, body: { leave_type: 'annual', start_date: `${y}-01-06`, end_date: `${y}-01-06` } });
       expectStatus(r, 201);
-      assert.equal((await byId('leave_requests', r.json.request.id))?.is_retrospective, true);
-      assert.equal(await annual(who.id), START_BALANCE - 1);
+      const stored = await byId('leave_requests', r.json.request.id);
+      assert.deepEqual([stored?.is_retrospective, stored?.counted_year, stored?.carried_days], [true, y, 0]);
+      assert.equal(await remainingOf(who.id, 'annual', y), START_BALANCE - 1);
+      assert.equal(await annual(who.id), START_BALANCE, 'next year is untouched');
+    });
+
+    test('dates before 2026, before last year, or after next year are refused and leave nothing behind', async () => {
+      const who = await newMember('staff');
+      const y = thisYear();
+      const ask = (start: string, end: string) => api('POST', '/api/leave-requests', { as: who, body: { leave_type: 'annual', start_date: start, end_date: end } });
+      // The message names the allowed dates, which move with the calendar year, so it is checked by pattern, not pinned.
+      for (const [start, end] of [['2025-12-30', '2026-01-02'], [`${y + 1}-12-30`, `${y + 2}-01-02`], ['2020-01-06', '2020-01-06']]) {
+        const r = await ask(start, end);
+        expectStatus(r, 400);
+        assert.match(r.json.error, /^Leave dates must fall between \d{4}-01-01 and \d{4}-12-31$/);
+      }
+      assert.equal((await row<{ n: string }>(`SELECT COUNT(*) AS n FROM leave_requests WHERE user_id = $1`, [who.id]))!.n, '0');
     });
 
     test('refusals leave the balance alone', async () => {
       const who = await newMember('staff');
-      const y = nextYear();
+      const y = leaveYear();
       const ask = (b: Record<string, unknown>) => api('POST', '/api/leave-requests', { as: who, body: { leave_type: 'annual', ...b } });
       refuse('leave POST | more days than the balance | by staff', await ask({ start_date: `${y}-05-01`, end_date: `${y}-05-20` }), 400); // 20 days > 14
       refuse('leave POST | end before start | by staff', await ask({ start_date: `${y}-05-05`, end_date: `${y}-05-01` }), 400);
@@ -87,7 +100,7 @@ export function leaveCases(): void {
 
     test('overlapping a pending or approved request is refused', async () => {
       const who = await newMember('staff');
-      const y = nextYear();
+      const y = leaveYear();
       const body = { leave_type: 'annual', start_date: `${y}-05-01`, end_date: `${y}-05-03` };
       expectStatus(await api('POST', '/api/leave-requests', { as: who, body }), 201);
       refuse('leave POST | overlaps an existing request | by staff', await api('POST', '/api/leave-requests', { as: who, body: { ...body, start_date: `${y}-05-03`, end_date: `${y}-05-04` } }), 400);

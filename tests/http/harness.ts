@@ -219,10 +219,15 @@ async function insertProfile(name: string, o: NewPersonOpts = {}): Promise<{ id:
   return { id: rows[0].id, phone };
 }
 
+/**
+ * Leave entitlement is part of the fixture, never left to a default: a part-timer's annual leave has no default
+ * ("Not set"), so part-timers get an explicit 14 here; everyone else uses the café default (14), and no start
+ * date means no pro-rating.
+ */
 export async function addMembership(userId: string, cafeId: string, role: Role, extra: { employmentActive?: boolean; status?: string } = {}) {
   await env.pool.query(
-    `INSERT INTO cafe_memberships (cafe_id, user_id, role, status, employment_active) VALUES ($1, $2, $3, $4, $5)`,
-    [cafeId, userId, role, extra.status ?? 'active', extra.employmentActive ?? true],
+    `INSERT INTO cafe_memberships (cafe_id, user_id, role, status, employment_active, annual_entitlement) VALUES ($1, $2, $3, $4, $5, $6)`,
+    [cafeId, userId, role, extra.status ?? 'active', extra.employmentActive ?? true, role === 'part_timer' ? 14 : null],
   );
 }
 
@@ -297,6 +302,38 @@ export async function row<T = Json>(text: string, params: unknown[] = []): Promi
 
 export async function rows<T = Json>(text: string, params: unknown[] = []): Promise<T[]> {
   return (await env.pool.query(text, params)).rows as T[];
+}
+
+/** The current calendar year in Singapore. */
+export function thisYear(): number { return Number(new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 4)); }
+
+/** The year leave tests book into: next year, which the apply range always allows and which is never in the past. */
+export function leaveYear(): number { return thisYear() + 1; }
+
+/**
+ * Remaining leave of one kind in one year, worked out in SQL from the stored record (or, with none yet, the entitlement
+ * rule) and the person's pending and approved requests, exactly as the app defines it.
+ */
+export async function remainingOf(userId: string, kind: 'annual' | 'medical', year: number = leaveYear(), cafeId?: string): Promise<number> {
+  const r = await row<{ remaining: number }>(
+    `SELECT COALESCE(y.entitlement + y.adjustment,
+              public.leave_entitlement($3, m.role, m.start_date,
+                CASE WHEN $3 = 'annual' THEN m.annual_entitlement ELSE m.medical_entitlement END,
+                CASE WHEN $3 = 'annual' THEN c.default_annual_entitlement ELSE c.default_medical_entitlement END, $4))
+            - COALESCE((SELECT SUM(lr.days_requested - lr.carried_days) FROM leave_requests lr
+                         WHERE lr.cafe_id = m.cafe_id AND lr.user_id = m.user_id AND lr.leave_type = $3
+                           AND lr.status IN ('pending_manager', 'pending_owner', 'approved')
+                           AND COALESCE(lr.counted_year, 2026) = $4), 0)
+            - COALESCE((SELECT SUM(lr.carried_days) FROM leave_requests lr
+                         WHERE lr.cafe_id = m.cafe_id AND lr.user_id = m.user_id AND lr.leave_type = $3
+                           AND lr.status IN ('pending_manager', 'pending_owner', 'approved')
+                           AND COALESCE(lr.counted_year, 2026) = $4 + 1), 0) AS remaining
+       FROM cafe_memberships m
+       JOIN cafes c ON c.id = m.cafe_id
+       LEFT JOIN leave_years y ON y.cafe_id = m.cafe_id AND y.user_id = m.user_id AND y.kind = $3 AND y.year = $4
+      WHERE m.user_id = $1 AND m.cafe_id = $2`,
+    [userId, cafeId ?? env.cafe1, kind, year]);
+  return Number(r!.remaining);
 }
 
 /** Distinct month per call ('3000-01', '3001-01', ...): unique timesheet months and non-overlapping dates. */
