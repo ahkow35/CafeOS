@@ -51,7 +51,7 @@ ALTER TABLE public.leave_requests
         CONSTRAINT leave_requests_counted_year_range CHECK (counted_year BETWEEN 2026 AND 2100),
     ADD COLUMN IF NOT EXISTS carried_days INTEGER NOT NULL DEFAULT 0
         CONSTRAINT leave_requests_carried_days_range
-        CHECK (carried_days >= 0 AND carried_days <= days_requested AND (carried_days = 0 OR leave_type = 'annual'));
+        CHECK (carried_days >= 0 AND carried_days <= days_requested AND (carried_days = 0 OR leave_type NOT IN ('medical', 'special')));
 
 -- The one SQL copy of the entitlement rule (the app has its own TypeScript copy in src/lib/leaveRules.ts;
 -- tests/db/leave-entitlement-rule.test.ts checks the two agree). Full-timers on the café default are

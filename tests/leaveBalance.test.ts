@@ -1,74 +1,94 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  balanceFor, debitLeave, refundLeave, refundDeletedLeave, lockMembershipForLeave, setBalance,
-  UnknownLeaveTypeError,
+  balanceKind, placeLeave, lockLeaveWrite, setEmployment, assertCutover, adjustBalance,
+  UnknownLeaveTypeError, LeaveUnavailableError, ActorChangedError, type LockedMember,
 } from '../src/lib/leaveBalance';
 
-function fakeTx() {
+function fakeTx(answers: Record<string, unknown[]> = {}) {
   const calls: { text: string; params?: unknown[] }[] = [];
   return {
     calls,
     async query(text: string, params?: unknown[]) {
       calls.push({ text, params });
-      return { rows: [], rowCount: 0 };
+      const hit = Object.keys(answers).find((k) => text.includes(k));
+      const rows = hit ? (answers[hit] as never[]) : [];
+      return { rows, rowCount: rows.length };
     },
   };
 }
 
-test('balanceFor reads annual for annual, medical for medical, nothing for special, and refuses anything else', () => {
-  const row = { full_name: 'A', annual_leave_balance: 7, medical_leave_balance: 3 };
-  assert.equal(balanceFor(row, 'annual'), 7);
-  assert.equal(balanceFor(row, 'medical'), 3);
-  assert.equal(balanceFor(row, 'special'), null);
-  assert.throws(() => balanceFor(row, 'other'), UnknownLeaveTypeError);
+const member: LockedMember = {
+  membershipId: 'm1', userId: 'u1', fullName: 'A', status: 'active', employmentActive: true,
+  terms: { role: 'staff', startDate: null, annualEntitlement: null, medicalEntitlement: null },
+};
+
+test('balanceKind: annual and medical draw on a balance, special on none, anything else is refused (never guessed to be medical)', () => {
+  assert.equal(balanceKind('annual'), 'annual');
+  assert.equal(balanceKind('medical'), 'medical');
+  assert.equal(balanceKind('special'), null);
+  assert.throws(() => balanceKind('other'), UnknownLeaveTypeError);
 });
 
-test('debit and refund pick the column by leave type and keep the parameter order', async () => {
+test('special leave reads and writes no balance: placing it runs no SQL', async () => {
   const tx = fakeTx();
-  await debitLeave(tx, 'annual', 2, 'u1', 'c1');
-  await refundLeave(tx, 'medical', 1, 'u2', 'c2');
-  assert.match(tx.calls[0].text, /SET annual_leave_balance = annual_leave_balance - \$1/);
-  assert.deepEqual(tx.calls[0].params, [2, 'u1', 'c1']);
-  assert.match(tx.calls[1].text, /SET medical_leave_balance = medical_leave_balance \+ \$1/);
-  assert.deepEqual(tx.calls[1].params, [1, 'u2', 'c2']);
+  const p = await placeLeave(tx, { cafeId: 'c1', member, leaveType: 'special', startDate: '2026-12-22', endDate: '2026-12-23', days: 2, today: '2026-12-20' });
+  assert.deepEqual(p, { countedYear: 2026, carriedDays: 0 });
+  assert.deepEqual(tx.calls, []);
+});
+
+test('an unknown leave type is refused and runs no SQL', async () => {
+  const tx = fakeTx();
+  await assert.rejects(placeLeave(tx, { cafeId: 'c1', member, leaveType: 'weird', startDate: '2026-12-22', endDate: '2026-12-22', days: 1, today: '2026-12-20' }), UnknownLeaveTypeError);
+  assert.deepEqual(tx.calls, []);
+});
+
+test('dates outside the allowed range are refused before any balance is read', async () => {
+  const tx = fakeTx();
+  await assert.rejects(placeLeave(tx, { cafeId: 'c1', member, leaveType: 'annual', startDate: '2025-12-30', endDate: '2026-01-02', days: 4, today: '2026-12-20' }), /between 2026-01-01 and 2027-12-31/);
+  assert.deepEqual(tx.calls, []);
+});
+
+test('the lock order is: cut-over check, café row (shared), memberships in id order (FOR UPDATE)', async () => {
+  const tx = fakeTx({ 'FROM leave_cutover': [{ '?column?': 1 }], 'FROM cafe_memberships m': [] });
+  await lockLeaveWrite(tx, 'c1', ['u2', 'u1', 'u2']);
+  assert.match(tx.calls[0].text, /leave_cutover/);
+  assert.match(tx.calls[1].text, /FROM cafes WHERE id = \$1 FOR SHARE/);
+  assert.match(tx.calls[2].text, /ORDER BY m\.id\s+FOR UPDATE OF m/);
+  assert.deepEqual(tx.calls[2].params, ['c1', ['u2', 'u1']]);
+  assert.equal(tx.calls.length, 3);
+});
+
+test('with no cut-over record every leave write is refused and nothing else runs', async () => {
+  const tx = fakeTx();
+  await assert.rejects(assertCutover(tx), LeaveUnavailableError);
+  await assert.rejects(lockLeaveWrite(tx, 'c1', ['u1']), LeaveUnavailableError);
   assert.equal(tx.calls.length, 2);
 });
 
-test('special leave never reads or writes a balance, on submit, reject, cancel or delete', async () => {
-  const tx = fakeTx();
-  await debitLeave(tx, 'special', 3, 'u1', 'c1');
-  await refundLeave(tx, 'special', 3, 'u1', 'c1');
-  await refundDeletedLeave(tx, 'special', 3, 'u1', 'c1');
-  assert.deepEqual(tx.calls, []);
+test('the acting user is re-checked after the locks', async () => {
+  const row = (role: string, status = 'active') => ({ id: 'm1', user_id: 'u1', full_name: 'A', status, employment_active: true, role, start_date: null, annual_entitlement: null, medical_entitlement: null });
+  const ok = fakeTx({ 'FROM leave_cutover': [{ x: 1 }], 'FROM cafe_memberships m': [row('owner')] });
+  assert.ok((await lockLeaveWrite(ok, 'c1', ['u1'], { userId: 'u1', role: 'owner' })).get('u1'));
+  const demoted = fakeTx({ 'FROM leave_cutover': [{ x: 1 }], 'FROM cafe_memberships m': [row('staff')] });
+  await assert.rejects(lockLeaveWrite(demoted, 'c1', ['u1'], { userId: 'u1', role: 'owner' }), ActorChangedError);
+  const gone = fakeTx({ 'FROM leave_cutover': [{ x: 1 }], 'FROM cafe_memberships m': [] });
+  await assert.rejects(lockLeaveWrite(gone, 'c1', ['u1'], { userId: 'u1', role: 'owner' }), ActorChangedError);
 });
 
-test('an unknown leave type is refused everywhere, never treated as medical, and runs no SQL', async () => {
+test('setEmployment passes the employment fields in a fixed parameter order and no longer touches leave balances', async () => {
   const tx = fakeTx();
-  await assert.rejects(debitLeave(tx, 'weird', 1, 'u1', 'c1'), UnknownLeaveTypeError);
-  await assert.rejects(refundLeave(tx, 'weird', 1, 'u1', 'c1'), UnknownLeaveTypeError);
-  await assert.rejects(refundDeletedLeave(tx, 'weird', 1, 'u1', 'c1'), UnknownLeaveTypeError);
-  assert.deepEqual(tx.calls, []);
+  await setEmployment(tx, 'c1', 'u1', { medical_claim_balance: 12.5 });
+  assert.deepEqual(tx.calls[0].params, [false, null, '12.50', false, null, null, 'c1', 'u1']);
+  assert.doesNotMatch(tx.calls[0].text, /leave_balance/);
 });
 
-test('lockMembershipForLeave locks the membership row', async () => {
-  const tx = fakeTx();
-  await lockMembershipForLeave(tx, 'u1', 'c1');
-  assert.match(tx.calls[0].text, /FOR UPDATE OF m/);
-  assert.deepEqual(tx.calls[0].params, ['u1', 'c1']);
-});
-
-test('setBalance passes the employment fields in the same parameter order', async () => {
-  const tx = fakeTx();
-  await setBalance(tx, 'c1', 'u1', { annual_leave_balance: 5, medical_claim_balance: 12.5 });
-  assert.deepEqual(tx.calls[0].params, [false, null, 5, null, false, null, null, '12.50', 'c1', 'u1']);
-});
-
-test('delete refund keeps the original SQL whitespace (byte-identical move)', async () => {
-  const tx = fakeTx();
-  await refundDeletedLeave(tx, 'annual', 1, 'u1', 'c1');
-  assert.equal(
-    tx.calls[0].text,
-    `UPDATE cafe_memberships SET annual_leave_balance = annual_leave_balance + $1\n            WHERE user_id = $2 AND cafe_id = $3`,
-  );
+test('an owner adjustment writes the change and its audit row in the same transaction', async () => {
+  const tx = fakeTx({ 'FROM cafes WHERE id': [{ default_annual_entitlement: 14, default_medical_entitlement: 14, carry_forward_months: 3 }] });
+  const year = await adjustBalance(tx, { cafeId: 'c1', member, kind: 'annual', change: -2, today: '2027-05-05' });
+  assert.equal(year, 2027);
+  const texts = tx.calls.map((c) => c.text);
+  assert.ok(texts.some((t) => /UPDATE leave_years SET adjustment = adjustment \+ \$5/.test(t)));
+  const audit = tx.calls.find((c) => /INSERT INTO audit_log/.test(c.text))!;
+  assert.deepEqual(audit.params, ['c1', 'm1', 'u1', 2027, 'annual', -2]);
 });

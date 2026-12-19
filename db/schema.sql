@@ -200,9 +200,11 @@ CREATE TABLE IF NOT EXISTS public.leave_requests (
     counted_year        INTEGER
         CONSTRAINT leave_requests_counted_year_range CHECK (counted_year BETWEEN 2026 AND 2100),
     -- Days of this request taken from the previous year's carried-forward days (annual leave only).
+    -- The check names 'special' on purpose: db/migrations/2026-12-19-special-leave.sql drops every leave_type
+    -- check that does not, so a re-run of that older file must not take this bound away.
     carried_days        INTEGER NOT NULL DEFAULT 0
         CONSTRAINT leave_requests_carried_days_range
-        CHECK (carried_days >= 0 AND carried_days <= days_requested AND (carried_days = 0 OR leave_type = 'annual')),
+        CHECK (carried_days >= 0 AND carried_days <= days_requested AND (carried_days = 0 OR leave_type NOT IN ('medical', 'special'))),
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT leave_requests_leave_type_check
