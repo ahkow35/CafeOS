@@ -552,7 +552,7 @@ describe('leave entitlement', { skip }, () => {
       return c;
     })();
     const change = inTx(pool, s.owner, (tx) => changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, OWNER(s), clock));
-    await waitForBlocked(pool, 'FOR UPDATE');
+    await waitForBlocked(pool, 'FOR NO KEY UPDATE'); // the rule change's café lock waits behind the submission
     afterMidnight = true; // the locks are only acquired after midnight
     await holder.query('COMMIT');
     await change;
