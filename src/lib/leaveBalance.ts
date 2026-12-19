@@ -16,7 +16,7 @@ import { todayInSingapore } from '@/lib/dateUtils';
 import { ValidationError } from '@/lib/validators';
 import type { LeaveStatus } from '@/lib/workflows/leave';
 import {
-  FIRST_LEAVE_YEAR, allowedLeaveRange, annualNotSet, carriedToUse, emptyLedger, entitlementFor,
+  FIRST_LEAVE_YEAR, allowedLeaveRange, annualNotSetFor, carriedToUse, emptyLedger, entitlementFor,
   figuresFor, ledgerKey, yearOf,
   type CafeRules, type Figures, type Ledger, type LeaveKind, type MemberTerms,
 } from '@/lib/leaveRules';
@@ -226,10 +226,15 @@ export async function ensureRecords(tx: BalanceClient, cafeId: string, userId: s
   }
 }
 
-/** The previous and the current leave year, which every change to a rule or a person's terms first writes down with the values as they were. */
+/**
+ * The current leave year and the two before it, which every change to a rule or a person's terms first writes down
+ * with the values as they were. Two back, not one: a back-dated request may start in last year (the allowed range),
+ * and it draws carried days from the year before that, so that year's record must not be left to be created later
+ * from values that have changed since.
+ */
 export async function materialise(tx: BalanceClient, cafeId: string, userId: string, terms: MemberTerms, rules: CafeRules, today: string) {
   const year = yearOf(today);
-  await ensureRecords(tx, cafeId, userId, [year - 1, year], terms, rules);
+  await ensureRecords(tx, cafeId, userId, [year - 2, year - 1, year], terms, rules);
 }
 
 // ── submit ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -305,6 +310,15 @@ export async function changeMemberTerms(
   const { cafeId, member, change, today } = p;
   const rules = await readRules(tx, cafeId);
   const old = member.terms;
+  // A blank start date means "joined before 2026" and is reserved for memberships that existed at the cut-over.
+  if (change.startDate === null && old.startDate !== null) {
+    const { rows } = await tx.query<{ pre_cutover: boolean }>(
+      `SELECT (NOT m.created_after_cutover AND m.created_at < c.cut_over_at) AS pre_cutover
+         FROM cafe_memberships m, leave_cutover c WHERE m.cafe_id = $1 AND m.user_id = $2`,
+      [cafeId, member.userId],
+    );
+    if (!rows[0]?.pre_cutover) throw new ValidationError('Start date cannot be cleared for someone who joined after leave tracking began');
+  }
   await materialise(tx, cafeId, member.userId, old, rules, today);
 
   const next: MemberTerms = {
@@ -367,7 +381,14 @@ export interface RulesChange {
  * writes the new rules, and rewrites the current and later records of the kinds whose default changed. All in the
  * caller's transaction: all or nothing. Carry-forward months only affect requests made afterwards.
  */
-export async function changeCafeRules(tx: BalanceClient, cafeId: string, change: RulesChange, today: string): Promise<CafeRules> {
+export async function changeCafeRules(
+  tx: BalanceClient,
+  cafeId: string,
+  change: RulesChange,
+  actor: { userId: string; role: string },
+  /** "Today" (YYYY-MM-DD), or the clock to read it from: read only after the locks, which may have been waited for past midnight. */
+  clock: string | (() => string) = todayInSingapore,
+): Promise<CafeRules> {
   await assertCutover(tx);
   const cafe = await tx.query<RulesSql>(
     `SELECT default_annual_entitlement, default_medical_entitlement, carry_forward_months FROM cafes WHERE id = $1 FOR UPDATE`,
@@ -382,6 +403,10 @@ export async function changeCafeRules(tx: BalanceClient, cafeId: string, change:
     [cafeId],
   );
   const members = rows.map(toLockedMember);
+  // The acting owner is re-checked after the locks: a second owner may have demoted or disabled them while we waited.
+  const me = members.find((m) => m.userId === actor.userId);
+  if (!me || me.status !== 'active' || !me.employmentActive || me.terms.role !== actor.role) throw new ActorChangedError();
+  const today = typeof clock === 'function' ? clock() : clock; // one clock reading, right after the locks
   for (const m of members) await materialise(tx, cafeId, m.userId, m.terms, old, today);
 
   const next: CafeRules = {
@@ -405,6 +430,11 @@ export async function changeCafeRules(tx: BalanceClient, cafeId: string, change:
 export async function lockCafeShared(tx: BalanceClient, cafeId: string): Promise<void> {
   await assertCutover(tx);
   await tx.query(`SELECT id FROM cafes WHERE id = $1 FOR SHARE`, [cafeId]);
+}
+
+/** Staff creation: the café row (shared) and the acting owner's membership row, whose role and access are re-checked after the locks. */
+export async function lockMemberCreation(tx: BalanceClient, cafeId: string, actor: { userId: string; role: string }): Promise<void> {
+  await lockLeaveWrite(tx, cafeId, [actor.userId], actor);
 }
 
 /** Owner edit: the one UPDATE that sets the non-leave employment fields. */
@@ -480,12 +510,13 @@ export interface LeaveSummary {
 
 function summaryFor(inputs: ReturnType<typeof inputsOf>, date: string): LeaveSummary {
   const { terms, rules, ledger } = inputs;
+  const annual = figuresFor('annual', date, ledger, terms, rules);
   return {
     date,
     year: yearOf(date),
-    annual: figuresFor('annual', date, ledger, terms, rules),
+    annual,
     medical: figuresFor('medical', date, ledger, terms, rules),
-    annualNotSet: annualNotSet(terms),
+    annualNotSet: annualNotSetFor(terms, annual),
     carryMonths: rules.carryMonths,
   };
 }

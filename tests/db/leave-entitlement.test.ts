@@ -12,7 +12,7 @@ import path from 'node:path';
 import { Pool, Client } from 'pg';
 import { assertLocalDatabaseUrl } from '../http/harness';
 import {
-  lockLeaveWrite, lockCafeShared, placeLeave, changeMemberTerms, adjustBalance, changeCafeRules, readLedger, readRules,
+  lockLeaveWrite, lockCafeShared, lockMemberCreation, placeLeave, changeMemberTerms, adjustBalance, changeCafeRules, readLedger, readRules,
   LeaveUnavailableError, ActorChangedError, type BalanceClient,
 } from '../../src/lib/leaveBalance';
 import { entitlementFor, remainingIn, carriedAvailable, type MemberTerms } from '../../src/lib/leaveRules';
@@ -165,6 +165,8 @@ async function waitForBlocked(pool: Pool, fragment: string) {
   }
   assert.fail(`nothing blocked on a lock for: ${fragment}`);
 }
+
+const OWNER = (s: Seed) => ({ userId: s.owner, role: 'owner' });
 
 describe('leave entitlement', { skip }, () => {
   before(async () => {
@@ -359,7 +361,7 @@ describe('leave entitlement', { skip }, () => {
     // Nobody has touched 2027; it is now 2028 and the owner raises the default.
     await pool.query(`INSERT INTO leave_years (cafe_id, user_id, year, kind, entitlement) VALUES ($1, $2, 2026, 'annual', 14), ($1, $2, 2026, 'medical', 14)`, [s.cafe, m.userId]);
     await addRequest(pool, s.cafe, m.userId, { start: '2027-03-01', days: 2 });
-    await inTx(pool, s.owner, (tx) => changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, '2028-01-10'));
+    await inTx(pool, s.owner, (tx) => changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, OWNER(s), '2028-01-10'));
     const rec = async (y: number) => (await pool.query(`SELECT entitlement FROM leave_years WHERE user_id = $1 AND year = $2 AND kind = 'annual'`, [m.userId, y])).rows[0]?.entitlement;
     assert.equal(await rec(2026), 14);
     assert.equal(await rec(2027), 14, 'the untouched year was written down with the old default before the change');
@@ -374,7 +376,7 @@ describe('leave entitlement', { skip }, () => {
     const s = await seedCafe(pool, { annual: 14 });
     const a = await addMember(pool, s.cafe, 'staff');
     const b = await addMember(pool, s.cafe, 'staff', { annual: 10 });
-    await inTx(pool, s.owner, (tx) => changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, '2027-02-01'));
+    await inTx(pool, s.owner, (tx) => changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, OWNER(s), '2027-02-01'));
     assert.equal((await remaining(s, a.userId, 'annual', 2027)).rem, 20);
     assert.equal((await remaining(s, b.userId, 'annual', 2027)).rem, 10);
     assert.equal((await remaining(s, a.userId, 'annual', 2026)).rem, 14, 'last year was written down before the change');
@@ -445,7 +447,7 @@ describe('leave entitlement', { skip }, () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     const change = inTx(pool, s.owner, async (tx) => {
-      await changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, '2027-02-01');
+      await changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, OWNER(s), '2027-02-01');
       await gate; // the rule change stays open (café row locked) while the submit starts
     });
     await new Promise((r) => setTimeout(r, 300));
@@ -464,7 +466,7 @@ describe('leave entitlement', { skip }, () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     const change = inTx(pool, s.owner, async (tx) => {
-      await changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, '2027-02-01');
+      await changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, OWNER(s), '2027-02-01');
       await gate;
     });
     await new Promise((r) => setTimeout(r, 300));
@@ -495,12 +497,98 @@ describe('leave entitlement', { skip }, () => {
     await assert.rejects(inTx(pool, mgr.userId, (tx) => lockLeaveWrite(bc(tx), s.cafe, [mgr.userId], { userId: mgr.userId, role: 'manager' })), ActorChangedError);
   });
 
+  test('a rules change re-checks the acting owner after the locks: one owner demoted by another in between is refused', async () => {
+    const pool = await freshDb();
+    const s = await seedCafe(pool, { annual: 14 });
+    const second = await addMember(pool, s.cafe, 'owner');
+    const demoter = new Client({ connectionString: (pool as unknown as { options: { connectionString: string } }).options.connectionString });
+    await demoter.connect();
+    clients.push(demoter);
+    await demoter.query('BEGIN');
+    await demoter.query(`SELECT set_config('cafeos.cutover', 'on', TRUE)`);
+    await demoter.query(`UPDATE cafe_memberships SET role = 'staff' WHERE user_id = $1`, [second.userId]); // holds the membership row, uncommitted
+    const change = inTx(pool, second.userId, (tx) => changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, { userId: second.userId, role: 'owner' }, '2027-02-01'));
+    const outcome = change.then(() => 'changed', (e) => e);
+    await waitForBlocked(pool, 'FOR UPDATE OF m');
+    await demoter.query('COMMIT');
+    const result = await outcome;
+    assert.ok(result instanceof ActorChangedError, `expected ActorChangedError, got ${String(result)}`);
+    assert.equal((await pool.query(`SELECT default_annual_entitlement AS a FROM cafes WHERE id = $1`, [s.cafe])).rows[0].a, 14, 'the demoted owner changed nothing');
+  });
+
+  test('a rules change waiting on the locks takes its date after them: a change that starts on 31 December and waits past midnight rewrites the new year only', async () => {
+    const pool = await freshDb();
+    const s = await seedCafe(pool, { annual: 14 });
+    const m = await addMember(pool, s.cafe, 'staff');
+    let afterMidnight = false;
+    const clock = () => (afterMidnight ? '2027-01-01' : '2026-12-31');
+    const holder = await (async () => {
+      const c = new Client({ connectionString: (pool as unknown as { options: { connectionString: string } }).options.connectionString });
+      await c.connect();
+      clients.push(c);
+      await c.query('BEGIN');
+      await c.query(`SELECT id FROM cafes WHERE id = $1 FOR SHARE`, [s.cafe]); // a leave submission in progress
+      return c;
+    })();
+    const change = inTx(pool, s.owner, (tx) => changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, OWNER(s), clock));
+    await waitForBlocked(pool, 'FOR UPDATE');
+    afterMidnight = true; // the locks are only acquired after midnight
+    await holder.query('COMMIT');
+    await change;
+    const rec = async (y: number) => (await pool.query(`SELECT entitlement FROM leave_years WHERE user_id = $1 AND year = $2 AND kind = 'annual'`, [m.userId, y])).rows[0]?.entitlement;
+    assert.equal(await rec(2026), 14, 'the closed year keeps what it was');
+    assert.equal(await rec(2027), 20);
+  });
+
+  test('a year nobody touched is written down before a change, however far back a permitted back-dated booking reaches', async () => {
+    const pool = await freshDb();
+    const s = await seedCafe(pool, { annual: 14, carry: 3 });
+    const m = await addMember(pool, s.cafe, 'staff', { start: '2027-01-01' }); // joins 1 January 2027; no leave writes in 2027 or 2028
+    // January 2029: the owner raises the default. 2027 has no record yet.
+    await inTx(pool, s.owner, (tx) => changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, OWNER(s), '2029-01-10'));
+    const rec = async (y: number) => (await pool.query(`SELECT entitlement FROM leave_years WHERE user_id = $1 AND year = $2 AND kind = 'annual'`, [m.userId, y])).rows[0]?.entitlement;
+    assert.equal(await rec(2027), 14, 'written down with the old default');
+    // A permitted back-dated booking in February 2028 draws carried days from 2027: 14, never the 20 of the new default.
+    const placed = await inTx(pool, m.userId, async (tx) => {
+      const mem = (await lockLeaveWrite(bc(tx), s.cafe, [m.userId], { userId: m.userId, role: 'staff' })).get(m.userId)!;
+      return placeLeave(bc(tx), { cafeId: s.cafe, member: mem, leaveType: 'annual', startDate: '2028-02-01', endDate: '2028-02-15', days: 15, today: '2029-01-10' });
+    });
+    assert.deepEqual(placed, { countedYear: 2028, carriedDays: 14 });
+  });
+
+  test('the start date can only be cleared on a membership that existed before the cut-over', async () => {
+    const pool = await freshDb();
+    const s = await seedCafe(pool);
+    const hired = await addMember(pool, s.cafe, 'staff', { start: '2027-07-15' }); // created after the cut-over
+    const old = await addMember(pool, s.cafe, 'staff', { start: '2026-03-01' });
+    await pool.query(`UPDATE cafe_memberships SET created_at = TIMESTAMPTZ '2025-06-01' WHERE user_id = $1`, [old.userId]);
+    const clear = (u: string) => inTx(pool, s.owner, async (tx) => {
+      const mem = (await lockLeaveWrite(bc(tx), s.cafe, [s.owner, u], { userId: s.owner, role: 'owner' })).get(u)!;
+      await changeMemberTerms(bc(tx), { cafeId: s.cafe, member: mem, change: { startDate: null }, today: '2027-08-01' });
+    });
+    await assert.rejects(clear(hired.userId), /Start date cannot be cleared/);
+    assert.equal((await pool.query(`SELECT start_date::text AS d FROM cafe_memberships WHERE user_id = $1`, [hired.userId])).rows[0].d, '2027-07-15');
+    await clear(old.userId);
+    assert.equal((await pool.query(`SELECT start_date FROM cafe_memberships WHERE user_id = $1`, [old.userId])).rows[0].start_date, null);
+  });
+
+  test('creating a member re-checks the acting owner after the locks: a demoted or disabled owner creates nobody', async () => {
+    const pool = await freshDb();
+    const s = await seedCafe(pool);
+    const second = await addMember(pool, s.cafe, 'owner');
+    await inTx(pool, second.userId, (tx) => lockMemberCreation(bc(tx), s.cafe, { userId: second.userId, role: 'owner' }));
+    await pool.query(`UPDATE cafe_memberships SET role = 'staff' WHERE user_id = $1`, [second.userId]);
+    await assert.rejects(inTx(pool, second.userId, (tx) => lockMemberCreation(bc(tx), s.cafe, { userId: second.userId, role: 'owner' })), ActorChangedError);
+    await pool.query(`UPDATE cafe_memberships SET role = 'owner', employment_active = FALSE WHERE user_id = $1`, [second.userId]);
+    await assert.rejects(inTx(pool, second.userId, (tx) => lockMemberCreation(bc(tx), s.cafe, { userId: second.userId, role: 'owner' })), ActorChangedError);
+  });
+
   test('new code refuses balance-affecting writes while the cut-over record is missing', async () => {
     const pool = await preCutoverDb();
     const s = await seedCafe(pool);
     const m = await addMember(pool, s.cafe, 'staff');
     await assert.rejects(submit(s, m.userId, 'staff', { start: '2026-12-22', days: 1, today: '2026-12-20' }), LeaveUnavailableError);
-    await assert.rejects(inTx(pool, s.owner, (tx) => changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, '2026-12-20')), LeaveUnavailableError);
+    await assert.rejects(inTx(pool, s.owner, (tx) => changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, OWNER(s), '2026-12-20')), LeaveUnavailableError);
     await assert.rejects(inTx(pool, s.owner, (tx) => lockCafeShared(bc(tx), s.cafe)), LeaveUnavailableError);
   });
 
@@ -613,6 +701,23 @@ describe('leave entitlement', { skip }, () => {
                                           (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_leave_cutover_freeze')::int AS t`)).rows[0];
     assert.deepEqual(n, { y: 0, c: 0, t: 0 });
     await w.pool.query(MIG_B);
+    assert.equal((await w.pool.query(`SELECT count(*)::int AS n FROM leave_cutover`)).rows[0].n, 1);
+  });
+
+  test('cut-over: re-running a finished one is a no-op even while a live write holds the tables (it never waits for a lock)', async () => {
+    const w = await legacyWorld();
+    await w.pool.query(MIG_B);
+    const url = (w.pool as unknown as { options: { connectionString: string } }).options.connectionString;
+    const blocker = new Client({ connectionString: url });
+    await blocker.connect();
+    clients.push(blocker);
+    await blocker.query('BEGIN');
+    await blocker.query(`UPDATE cafe_memberships SET hourly_rate = 9 WHERE user_id = $1`, [w.staff.userId]); // holds ROW EXCLUSIVE on the table
+    const runner = new Client({ connectionString: url });
+    await runner.connect();
+    clients.push(runner);
+    await runner.query(MIG_B); // must return without waiting for the blocker (it would time out after 5 seconds otherwise)
+    await blocker.query('COMMIT');
     assert.equal((await w.pool.query(`SELECT count(*)::int AS n FROM leave_cutover`)).rows[0].n, 1);
   });
 

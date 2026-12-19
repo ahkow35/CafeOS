@@ -3,6 +3,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { api, env, newMember, row, leaveYear, thisYear, remainingOf, type Person, type Role } from '../harness';
 import { byId, expectStatus, refuse, stampIs, type Cell } from './util';
+import { todayInSingapore } from '../../../src/lib/dateUtils';
 
 type Status = 'pending_manager' | 'pending_owner' | 'approved' | 'rejected';
 const STATUSES: Status[] = ['pending_manager', 'pending_owner', 'approved', 'rejected'];
@@ -63,8 +64,10 @@ export function leaveCases(): void {
 
     test('a start date in the past is flagged retrospective but still deducts, from the year it falls in', async () => {
       const who = await newMember('staff');
-      const y = thisYear();
-      const r = await api('POST', '/api/leave-requests', { as: who, body: { leave_type: 'annual', start_date: `${y}-01-06`, end_date: `${y}-01-06` } });
+      // Yesterday (Singapore): in the past on every day of the year, including 1 to 6 January, and never before the allowed range.
+      const yesterday = new Date(Date.parse(`${todayInSingapore()}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+      const y = Number(yesterday.slice(0, 4));
+      const r = await api('POST', '/api/leave-requests', { as: who, body: { leave_type: 'annual', start_date: yesterday, end_date: yesterday } });
       expectStatus(r, 201);
       const stored = await byId('leave_requests', r.json.request.id);
       assert.deepEqual([stored?.is_retrospective, stored?.counted_year, stored?.carried_days], [true, y, 0]);

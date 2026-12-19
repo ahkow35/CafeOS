@@ -131,6 +131,18 @@
       "error": "Annual entitlement must be between 0 and 365 days"
     }
   },
+  "admin users PATCH | clear a post-cut-over start date with empty text | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Start date cannot be cleared for someone who joined after leave tracking began"
+    }
+  },
+  "admin users PATCH | clear a post-cut-over start date with null | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Start date cannot be cleared for someone who joined after leave tracking began"
+    }
+  },
   "admin users PATCH | entitlement fraction | by owner": {
     "status": 400,
     "body": {
@@ -754,6 +766,24 @@
       "error": "end_date must be on or after start_date"
     }
   },
+  "leave POST | end date 30 February": {
+    "status": 400,
+    "body": {
+      "error": "end_date is not a valid date"
+    }
+  },
+  "leave POST | end date 31 April": {
+    "status": 400,
+    "body": {
+      "error": "end_date is not a valid date"
+    }
+  },
+  "leave POST | end date month 13": {
+    "status": 400,
+    "body": {
+      "error": "end_date is not a valid date"
+    }
+  },
   "leave POST | medical leave type | by staff": {
     "status": 400,
     "body": {
@@ -778,10 +808,46 @@
       "error": "Unauthorized"
     }
   },
+  "leave POST | start date 30 February": {
+    "status": 400,
+    "body": {
+      "error": "start_date is not a valid date"
+    }
+  },
+  "leave POST | start date 31 April": {
+    "status": 400,
+    "body": {
+      "error": "start_date is not a valid date"
+    }
+  },
+  "leave POST | start date month 13": {
+    "status": 400,
+    "body": {
+      "error": "start_date is not a valid date"
+    }
+  },
   "leave POST | unknown leave type | by staff": {
     "status": 400,
     "body": {
       "error": "leave_type must be \"annual\", \"medical\" or \"special\""
+    }
+  },
+  "leave figures GET | impossible date 30 February": {
+    "status": 400,
+    "body": {
+      "error": "date must be YYYY-MM-DD"
+    }
+  },
+  "leave figures GET | impossible date 31 April": {
+    "status": 400,
+    "body": {
+      "error": "date must be YYYY-MM-DD"
+    }
+  },
+  "leave figures GET | impossible date month 13": {
+    "status": 400,
+    "body": {
+      "error": "date must be YYYY-MM-DD"
     }
   },
   "leave figures GET | signed out": {
@@ -812,6 +878,36 @@
     "status": 400,
     "body": {
       "error": "Annual entitlement must be between 0 and 365 days"
+    }
+  },
+  "leave rules PATCH | body \"text\" | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Body must be a JSON object"
+    }
+  },
+  "leave rules PATCH | body 5 | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Body must be a JSON object"
+    }
+  },
+  "leave rules PATCH | body [] | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Body must be a JSON object"
+    }
+  },
+  "leave rules PATCH | body null | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Body must be a JSON object"
+    }
+  },
+  "leave rules PATCH | body true | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Body must be a JSON object"
     }
   },
   "leave rules PATCH | by mgr": {

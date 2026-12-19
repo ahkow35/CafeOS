@@ -49,6 +49,14 @@ export function leaveEntitlementCases(): void {
       expectStatus(await patchRules(owner, { default_annual_entitlement: 0, default_medical_entitlement: 0, carry_forward_months: 0 }), 200);
     });
 
+    test('the rules endpoint refuses a body that is not an object, with 400 and no change', async () => {
+      const { cafeId, owner } = await newCafeWithOwner('active');
+      for (const raw of ['null', '[]', '5', '"text"', 'true']) {
+        refuse(`leave rules PATCH | body ${raw} | by owner`, await api('PATCH', '/api/admin/leave-rules', { as: owner, raw }), 400);
+      }
+      assert.deepEqual(await row(`SELECT default_annual_entitlement AS a, default_medical_entitlement AS m, carry_forward_months AS c FROM cafes WHERE id = $1`, [cafeId]), { a: 14, m: 14, c: 0 });
+    });
+
     test('a changed default reaches people with no typed entitlement and not people who have one', async () => {
       const { cafeId, owner } = await cafeWithRules({});
       const plain = await newMember('staff', cafeId);
@@ -136,6 +144,35 @@ export function leaveEntitlementCases(): void {
       assert.equal(await remainingOf(who.id, 'annual', thisYear() + 3), 0);
       expectStatus(await patchUser(env.people.owner, who.id, { annual_entitlement: 6 }), 200);
       assert.equal(await remainingOf(who.id, 'annual', thisYear()), 6);
+    });
+
+    test('a start date cleared on someone hired after the cut-over is refused; the date stays', async () => {
+      const who = await newMember('staff');
+      const y = leaveYear();
+      expectStatus(await patchUser(env.people.owner, who.id, { start_date: `${y}-07-15` }), 200);
+      for (const [label, blank] of [['null', null], ['empty text', '']] as const) {
+        refuse(`admin users PATCH | clear a post-cut-over start date with ${label} | by owner`, await patchUser(env.people.owner, who.id, { start_date: blank }), 400);
+      }
+      assert.equal((await row<{ d: string }>(`SELECT start_date::text AS d FROM cafe_memberships WHERE user_id = $1`, [who.id]))!.d, `${y}-07-15`);
+      assert.equal(await remainingOf(who.id, 'annual', y), 6, 'still pro-rated');
+    });
+
+    test('a part-timer who still has stored or adjusted annual days is not shown as "Not set"', async () => {
+      const { cafeId, owner } = await cafeWithRules({});
+      const who = await newMember('staff', cafeId);
+      expectStatus(await patchUser(owner, who.id, { role: 'part_timer' }), 200); // this year's 14 days stay
+      const none = await newMember('part_timer', cafeId);
+      await row(`UPDATE cafe_memberships SET annual_entitlement = NULL WHERE user_id = $1`, [none.id]);
+      const list = await api('GET', '/api/admin/users', { as: owner });
+      expectStatus(list, 200);
+      const of = (id: string) => list.json.users.find((u: { id: string }) => u.id === id).leave;
+      assert.equal(of(who.id).annualNotSet, false);
+      assert.equal(of(who.id).annual.remaining, 14);
+      assert.equal(of(none.id).annualNotSet, true);
+      expectStatus(await patchUser(owner, none.id, { annual_leave_adjustment: 3 }), 200);
+      const again = await api('GET', '/api/admin/users', { as: owner });
+      const after = again.json.users.find((u: { id: string }) => u.id === none.id).leave;
+      assert.deepEqual([after.annualNotSet, after.annual.remaining], [false, 3]);
     });
 
     test('a person with no start date is never pro-rated; the roster shows entitlement, taken, carried and "Not set"', async () => {
@@ -242,6 +279,17 @@ export function leaveEntitlementCases(): void {
       expectStatus(await api('GET', `/api/leave-figures?date=tomorrow`, { as: who }), 400);
       expectStatus(await api('GET', `/api/leave-figures`, { as: who }), 200);
       refuse('leave figures GET | signed out', await api('GET', '/api/leave-figures'), 401);
+    });
+
+    test('impossible calendar dates are refused with 400 by the figures endpoint and the submit route', async () => {
+      const who = await newMember('staff');
+      const y = leaveYear();
+      for (const [label, d] of [['30 February', `${y}-02-30`], ['31 April', `${y}-04-31`], ['month 13', `${y}-13-01`]]) {
+        refuse(`leave figures GET | impossible date ${label}`, await api('GET', `/api/leave-figures?date=${d}`, { as: who }), 400);
+        refuse(`leave POST | start date ${label}`, await ask(who, d, `${y}-12-30`), 400);
+        refuse(`leave POST | end date ${label}`, await ask(who, `${y}-02-01`, d), 400);
+      }
+      assert.equal((await row<{ n: string }>(`SELECT COUNT(*) AS n FROM leave_requests WHERE user_id = $1`, [who.id]))!.n, '0');
     });
 
     test('rejecting or cancelling gives the carried days back with no refund step', async () => {

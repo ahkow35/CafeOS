@@ -10,7 +10,7 @@ import {
   parseHourlyRate,
   ValidationError,
 } from '@/lib/validators';
-import { listRosterWithBalances, lockCafeShared, LeaveUnavailableError, type MemberRosterRow } from '@/lib/leaveBalance';
+import { listRosterWithBalances, lockMemberCreation, LeaveUnavailableError, ActorChangedError, type MemberRosterRow } from '@/lib/leaveBalance';
 import { parseStartDate } from '@/lib/leaveRules';
 import { todayInSingapore } from '@/lib/dateUtils';
 
@@ -76,8 +76,9 @@ export async function POST(req: Request) {
     // Create the global profile (identity) and the café membership (which now
     // carries employment: job title, pay, leave defaults, active flag) atomically.
     const created = await withTenantTx(ctx, async (tx) => {
-      // Lock order: the café row (shared) first, so a change to the café's leave rules and this hire cannot interleave.
-      await lockCafeShared(tx, ctx.cafeId);
+      // Lock order: the café row (shared) first, so a change to the café's leave rules and this hire cannot interleave;
+      // then the acting owner's membership row, whose role and access are re-checked (a second owner may have demoted them).
+      await lockMemberCreation(tx, ctx.cafeId, { userId: ctx.userId, role: ctx.role });
       const startDate = typedStart ?? todayInSingapore();
       const { rows } = await tx.query(
         `INSERT INTO profiles (phone_e164, full_name, pin_hash, is_active, pin_set_at)
@@ -115,6 +116,7 @@ export async function POST(req: Request) {
   } catch (e) {
     if (e instanceof ValidationError) return NextResponse.json({ error: e.message }, { status: 400 });
     if (e instanceof LeaveUnavailableError) return NextResponse.json({ error: e.message }, { status: 503 });
+    if (e instanceof ActorChangedError) return NextResponse.json({ error: e.message }, { status: 409 });
     if (e instanceof AuthError) {
       const status = e.code === 'unauthorized' ? 401 : 403;
       return NextResponse.json({ error: e.message }, { status });

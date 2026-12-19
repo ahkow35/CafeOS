@@ -92,6 +92,11 @@ export function annualNotSet(terms: MemberTerms): boolean {
   return terms.role === 'part_timer' && terms.annualEntitlement === null;
 }
 
+/** True when a part-timer has no annual entitlement typed AND nothing usable (no stored days, adjustment, carried days or taken days): shown as "Not set". */
+export function annualNotSetFor(terms: MemberTerms, annual: { entitlement: number; adjustment: number; taken: number; remaining: number; carried: number }): boolean {
+  return annualNotSet(terms) && annual.entitlement === 0 && annual.adjustment === 0 && annual.taken === 0 && annual.remaining === 0 && annual.carried === 0;
+}
+
 /** The record for a year: the stored one, or what it would be created as (nothing has changed since the year began). */
 export function recordFor(kind: LeaveKind, year: number, ledger: Ledger, terms: MemberTerms, rules: CafeRules): YearRecord {
   return ledger.records[ledgerKey(kind, year)] ?? { entitlement: entitlementFor(kind, year, terms, rules), adjustment: 0 };
@@ -206,12 +211,18 @@ export function parseCarryMonths(input: unknown): number {
   return n;
 }
 
+/** True for a YYYY-MM-DD string that is a real calendar day (never one JavaScript would roll over, like 2026-02-30). */
+export function isRealDate(input: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input)) return false;
+  const d = new Date(`${input}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === input;
+}
+
 /** A start date (YYYY-MM-DD, a real calendar day, 2000 to 2100), or null/'' to clear it. */
 export function parseStartDate(input: unknown): string | null {
   if (input === null || input === '') return null;
   if (typeof input !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(input)) throw new ValidationError('Start date must be YYYY-MM-DD');
-  const d = new Date(`${input}T00:00:00Z`);
-  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== input) throw new ValidationError('Start date is not a real date');
+  if (!isRealDate(input)) throw new ValidationError('Start date is not a real date');
   if (input < '2000-01-01' || input > '2100-12-31') throw new ValidationError('Start date must be between 2000 and 2100');
   return input;
 }

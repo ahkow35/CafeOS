@@ -1,7 +1,7 @@
 /** Special Leave: café-defined types, the document rule, the approval chain, and that no balance ever moves. */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { api, env, newMember, row, rows, fakePhone, nextYear, leaveYear, remainingOf, type Person } from '../harness';
+import { api, env, newMember, row, rows, fakePhone, nextYear, leaveYear, thisYear, remainingOf, type Person } from '../harness';
 import { byId, expectStatus } from './util';
 import { todayInSingapore } from '../../../src/lib/dateUtils';
 
@@ -169,6 +169,28 @@ export function specialLeaveCases(): void {
       const audit = await row<{ diff: Record<string, unknown> }>(`SELECT diff FROM audit_log WHERE entity = 'leave_request' AND entity_id = $1 AND action = 'delete'`, [id]);
       assert.equal(audit?.diff.leave_type, 'special');
       assert.equal(audit?.diff.refunded, false);
+    });
+
+    test('a decision or a deletion of special leave touches no leave record of any year', async () => {
+      const who = await member();
+      const type = await makeType(env.cafe1, `Isolation ${nextYear()}`);
+      const years = [thisYear(), thisYear() + 1];
+      await api('PATCH', `/api/admin/users/${who.id}`, { as: env.people.owner, body: { annual_leave_adjustment: 1 } }); // writes this year's records
+      const snapshot = async () => ({
+        records: await rows(`SELECT year, kind, entitlement, adjustment FROM leave_years WHERE user_id = $1 ORDER BY year, kind`, [who.id]),
+        remaining: await Promise.all(years.flatMap((y) => [remainingOf(who.id, 'annual', y), remainingOf(who.id, 'medical', y)])),
+      });
+      const before = await snapshot();
+      for (const y of years) {
+        const reject = (await apply(who, type, {}, y)).json.request.id as string;
+        expectStatus(await api('PATCH', `/api/leave-requests/${reject}`, { as: env.people.manager, body: { action: 'reject' } }), 200);
+        const approved = (await apply(who, type, { start_date: `${y}-07-01`, end_date: `${y}-07-02` }, y)).json.request.id as string;
+        expectStatus(await api('PATCH', `/api/leave-requests/${approved}`, { as: env.people.owner, body: { action: 'approve' } }), 200);
+        expectStatus(await api('DELETE', `/api/leave-requests/${approved}`, { as: env.people.owner }), 200);
+        const cancelled = (await apply(who, type, { start_date: `${y}-08-01`, end_date: `${y}-08-02` }, y)).json.request.id as string;
+        expectStatus(await api('DELETE', `/api/leave-requests/${cancelled}`, { as: who }), 200);
+        assert.deepEqual(await snapshot(), before, `year ${y}`);
+      }
     });
 
     test('annual leave still takes days off and gives them back', async () => {

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireTenantUser, AuthError } from '@/lib/auth';
 import { ValidationError } from '@/lib/validators';
 import { readOwnSummary } from '@/lib/leaveBalance';
-import { allowedLeaveRange } from '@/lib/leaveRules';
+import { allowedLeaveRange, isRealDate } from '@/lib/leaveRules';
 import { todayInSingapore } from '@/lib/dateUtils';
 
 export const runtime = 'nodejs';
@@ -17,7 +17,7 @@ export async function GET(req: Request) {
     const ctx = await requireTenantUser();
     const today = todayInSingapore();
     const date = new URL(req.url).searchParams.get('date') ?? today;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) {
+    if (!isRealDate(date)) {
       throw new ValidationError('date must be YYYY-MM-DD');
     }
     const range = allowedLeaveRange(today);

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {
   entitlementFor, proRate, proRatedMonths, remainingIn, carriedAvailable, cutoffDate, figuresFor, carriedToUse,
   allowedLeaveRange, annualNotSet, emptyLedger, ledgerKey, parseEntitlement, parseEntitlementOverride,
-  parseCarryMonths, parseStartDate, parseAdjustment,
+  parseCarryMonths, parseStartDate, parseAdjustment, isRealDate, annualNotSetFor,
   type CafeRules, type Ledger, type MemberTerms,
 } from '../src/lib/leaveRules';
 
@@ -192,5 +192,28 @@ describe('dates and input', () => {
     assert.equal(parseAdjustment(-3, 'x'), -3);
     assert.equal(parseAdjustment('2', 'x'), 2);
     for (const bad of [0, 366, -366, 1.5, 'a', null]) assert.throws(() => parseAdjustment(bad, 'x'));
+  });
+});
+
+describe('review findings', () => {
+  test('isRealDate: a real calendar day only, never a date JavaScript would roll over', () => {
+    assert.equal(isRealDate('2026-02-28'), true);
+    assert.equal(isRealDate('2028-02-29'), true);
+    for (const bad of ['2026-02-30', '2026-02-29', '2026-13-01', '2026-00-10', '2026-04-31', 'soon', '2026-2-3']) assert.equal(isRealDate(bad), false, bad);
+  });
+
+  test('"Not set" shows only when a part-timer with no typed entitlement has nothing usable; stored or adjusted days show as they are', () => {
+    const rules = RULES;
+    const part = staff({ role: 'part_timer' });
+    const figs = (l: Ledger) => figuresFor('annual', '2027-05-01', l, part, rules);
+    // Nothing stored, nothing taken: "Not set".
+    assert.equal(annualNotSetFor(part, figs(emptyLedger())), true);
+    // Switched from full-time mid-year: the stored 14 days stay and the person can use them.
+    assert.equal(annualNotSetFor(part, figs(ledger({ records: [['annual', 2027, 14, 0]] }))), false);
+    // An owner adjustment or a migration snapshot on a zero entitlement is a usable balance too.
+    assert.equal(annualNotSetFor(part, figs(ledger({ records: [['annual', 2027, 0, 5]] }))), false);
+    // A typed value, or a full-timer, is never "Not set".
+    assert.equal(annualNotSetFor(staff({ role: 'part_timer', annualEntitlement: 0 }), figuresFor('annual', '2027-05-01', emptyLedger(), staff({ role: 'part_timer', annualEntitlement: 0 }), rules)), false);
+    assert.equal(annualNotSetFor(staff(), figuresFor('annual', '2027-05-01', emptyLedger(), staff(), rules)), false);
   });
 });

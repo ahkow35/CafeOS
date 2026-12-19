@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { sql, withTenantTx } from '@/lib/db';
 import { requireTenantUser, requireOwnerInCafe, AuthError } from '@/lib/auth';
 import { ValidationError } from '@/lib/validators';
-import { changeCafeRules, LeaveUnavailableError, type RulesChange } from '@/lib/leaveBalance';
+import { changeCafeRules, LeaveUnavailableError, ActorChangedError, type RulesChange } from '@/lib/leaveBalance';
 import { parseCarryMonths, parseEntitlement } from '@/lib/leaveRules';
 import { todayInSingapore } from '@/lib/dateUtils';
 
@@ -55,6 +55,9 @@ export async function PATCH(req: Request) {
     } catch {
       return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
     }
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json({ error: 'Body must be a JSON object' }, { status: 400 });
+    }
     const change: RulesChange = {};
     if ('default_annual_entitlement' in body) change.defaultAnnual = parseEntitlement(body.default_annual_entitlement, 'Annual entitlement');
     if ('default_medical_entitlement' in body) change.defaultMedical = parseEntitlement(body.default_medical_entitlement, 'Medical entitlement');
@@ -64,8 +67,8 @@ export async function PATCH(req: Request) {
     }
 
     const rules = await withTenantTx(ctx, async (tx) => {
-      // The café row is taken exclusively inside; "today" is read after the locks.
-      return changeCafeRules(tx, ctx.cafeId, change, todayInSingapore());
+      // The café row is taken exclusively inside; the owner's role is re-checked and "today" is read after the locks.
+      return changeCafeRules(tx, ctx.cafeId, change, { userId: ctx.userId, role: ctx.role }, todayInSingapore);
     });
     return NextResponse.json({
       rules: {
@@ -77,6 +80,7 @@ export async function PATCH(req: Request) {
   } catch (e) {
     if (e instanceof ValidationError) return NextResponse.json({ error: e.message }, { status: 400 });
     if (e instanceof LeaveUnavailableError) return NextResponse.json({ error: e.message }, { status: 503 });
+    if (e instanceof ActorChangedError) return NextResponse.json({ error: e.message }, { status: 409 });
     if (e instanceof AuthError) {
       const status = e.code === 'unauthorized' ? 401 : 403;
       return NextResponse.json({ error: e.message }, { status });

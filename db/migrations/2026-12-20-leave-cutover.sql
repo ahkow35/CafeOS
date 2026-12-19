@@ -6,7 +6,7 @@
 --
 -- ONE transaction, all or nothing, and safe to re-run: it does nothing at all if the cut-over record already
 -- exists. In order:
---   (a) locks cafe_memberships and leave_requests against writes (SHARE ROW EXCLUSIVE, reads still work), so any
+--   (a) (only if the cut-over record is not there yet) locks cafe_memberships and leave_requests against writes (SHARE ROW EXCLUSIVE, reads still work), so any
 --       in-flight old-app write finishes first or waits; the lock gives up after 5 seconds. IF THE FILE ABORTS
 --       (lock timeout, or a deadlock with a live leave write) NOTHING WAS WRITTEN: simply run it again.
 --   (b) installs the freeze trigger on cafe_memberships. The new app marks every transaction it opens with the
@@ -46,11 +46,19 @@ BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 
--- (a)
-LOCK TABLE public.cafe_memberships, public.leave_requests IN SHARE ROW EXCLUSIVE MODE;
-
 DO $mig$
 BEGIN
+    -- A finished cut-over is a no-op that never waits for a lock (checked before locking, so a re-run to confirm
+    -- completion cannot be blocked by, or time out behind, a live write).
+    IF EXISTS (SELECT 1 FROM public.leave_cutover) THEN
+        RAISE NOTICE 'leave cut-over record exists: nothing to do';
+        RETURN;
+    END IF;
+
+    -- (a)
+    LOCK TABLE public.cafe_memberships, public.leave_requests IN SHARE ROW EXCLUSIVE MODE;
+
+    -- Checked again under the locks: a cut-over that committed while we waited for them must not run twice.
     IF EXISTS (SELECT 1 FROM public.leave_cutover) THEN
         RAISE NOTICE 'leave cut-over record exists: nothing to do';
         RETURN;

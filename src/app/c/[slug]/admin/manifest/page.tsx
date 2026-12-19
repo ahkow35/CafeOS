@@ -54,7 +54,8 @@ export default function StaffManifestPage() {
     }, [loading, user, profile, isOwner, fetchStaff, router]);
 
     const handleInputChange = (userId: string, field: 'annual' | 'medical', value: string) => {
-        const numValue = parseInt(value, 10) || 0;
+        // Kept as typed (2.5 stays 2.5): the server refuses a fraction with a message instead of this page quietly rounding it.
+        const numValue = Number(value) || 0;
         setEdits(prev => ({
             ...prev,
             [userId]: {

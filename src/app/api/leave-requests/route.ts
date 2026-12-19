@@ -20,6 +20,7 @@ import {
   type LeaveType,
 } from '@/lib/leaveBalance';
 import { findSpecialLeaveType, isUuid } from '@/lib/specialLeave';
+import { isRealDate } from '@/lib/leaveRules';
 
 export const runtime = 'nodejs';
 
@@ -47,8 +48,8 @@ function parseDate(input: unknown, label: string): string {
   if (typeof input !== 'string' || !DATE_RE.test(input)) {
     throw new ValidationError(`${label} must be YYYY-MM-DD`);
   }
-  // sanity-check parseability
-  if (Number.isNaN(Date.parse(input + 'T00:00:00Z'))) {
+  // a real calendar day: JavaScript would roll 2026-02-30 over to March, PostgreSQL refuses it
+  if (!isRealDate(input)) {
     throw new ValidationError(`${label} is not a valid date`);
   }
   return input;

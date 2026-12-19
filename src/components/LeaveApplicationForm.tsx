@@ -75,7 +75,10 @@ export default function LeaveApplicationForm() {
     // usable on that date). The server checks the same figures on submit and is the authority.
     const [figuresDate, setFiguresDate] = useState('');
     const { data: reply, error: figuresError } = useLeaveFigures(figuresDate);
-    const figures = reply?.figures;
+    // Figures are shown and used only while they answer for the date now chosen: a reply for an older date (or none yet,
+    // or a failed fetch for the new date) is never displayed and never lets a request through.
+    const figuresCurrent = !!reply && reply.forDate === figuresDate;
+    const figures = figuresCurrent ? reply.figures : undefined;
     const today = reply?.today ?? new Date().toISOString().split('T')[0];
     const fallbackYear = Number(today.slice(0, 4));
     const yearStart = reply?.range.min ?? `${Math.max(2026, fallbackYear - 1)}-01-01`;
@@ -84,7 +87,9 @@ export default function LeaveApplicationForm() {
 
     // Special leave has no balance and no cap. A figure for a different date than the one chosen is not used to block.
     const hasBalance = leaveType !== 'special';
-    const forChosenDate = !!reply && !!startDate && reply.forDate === startDate;
+    const forChosenDate = figuresCurrent && !!startDate && figuresDate === startDate;
+    // Waiting for the figures of the chosen start date (still loading, or the fetch failed): submitting is held back.
+    const checkingBalance = hasBalance && !!startDate && inRange(startDate) && !forChosenDate;
     const kindFigures = figures ? (leaveType === 'annual' ? figures.annual : figures.medical) : undefined;
     const availableBalance = Math.max(0, kindFigures?.available ?? 0);
     const overBalance = hasBalance && forChosenDate && daysRequested > availableBalance;
@@ -111,6 +116,11 @@ export default function LeaveApplicationForm() {
 
         if (!inRange(startDate) || !inRange(endDate)) {
             setError(`Leave dates must fall between ${yearStart} and ${yearEnd}.`);
+            return;
+        }
+
+        if (checkingBalance) {
+            setError('Still checking your leave balance for that start date. Please try again in a moment.');
             return;
         }
 
@@ -468,7 +478,7 @@ export default function LeaveApplicationForm() {
                         <button
                             type="submit"
                             className="btn btn-primary btn-block btn-lg"
-                            disabled={submitting || daysRequested === 0 || overBalance}
+                            disabled={submitting || daysRequested === 0 || overBalance || checkingBalance}
                             title={overBalance ? `Insufficient balance (${availableBalance} days available)` : undefined}
                         >
                             {submitting ? (uploading ? 'Uploading Proof...' : 'Submitting...') : 'Submit Request'}
