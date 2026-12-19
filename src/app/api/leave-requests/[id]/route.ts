@@ -5,7 +5,7 @@ import { ValidationError } from '@/lib/validators';
 import { decideLeaveDelete, decideLeaveMove, type LeaveStatus } from '@/lib/workflows/leave';
 import { deleteAttachment } from '@/lib/storage';
 import { notifyLeaveDecision } from '@/lib/notifications';
-import { refundLeave } from '@/lib/leaveBalance';
+import { refundLeave, refundDeletedLeave } from '@/lib/leaveBalance';
 
 export const runtime = 'nodejs';
 
@@ -248,7 +248,7 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
 
       const del = await tx.query(`DELETE FROM leave_requests WHERE id = $1 AND cafe_id = $2`, [id, ctx.cafeId]);
       if (del.rowCount === 1 && refundsBalance) {
-        await refundLeave(tx, cur.leave_type, cur.days_requested, cur.user_id, ctx.cafeId);
+        await refundDeletedLeave(tx, cur.leave_type, cur.days_requested, cur.user_id, ctx.cafeId);
       }
     });
 

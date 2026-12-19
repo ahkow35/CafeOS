@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { balanceFor, debitLeave, refundLeave, lockMembershipForLeave, setBalance } from '../src/lib/leaveBalance';
+import {
+  balanceFor, debitLeave, refundLeave, refundDeletedLeave, lockMembershipForLeave, setBalance,
+  pendingLeaveForOwner, pendingLeaveForManager, historyLeaveForOwner, historyLeaveForManager, allLeave,
+  listRosterWithBalances, readMemberWithBalances, listProfilesWithBalances,
+} from '../src/lib/leaveBalance';
 
 function fakeTx() {
   const calls: { text: string; params?: unknown[] }[] = [];
@@ -43,4 +47,30 @@ test('setBalance passes the employment fields in the same parameter order', asyn
   const tx = fakeTx();
   await setBalance(tx, 'c1', 'u1', { annual_leave_balance: 5, medical_claim_balance: 12.5 });
   assert.deepEqual(tx.calls[0].params, [false, null, 5, null, false, null, null, '12.50', 'c1', 'u1']);
+});
+
+test('delete refund keeps the original SQL whitespace (byte-identical move)', async () => {
+  const tx = fakeTx();
+  await refundDeletedLeave(tx, 'annual', 1, 'u1', 'c1');
+  assert.equal(
+    tx.calls[0].text,
+    `UPDATE cafe_memberships SET annual_leave_balance = annual_leave_balance + $1\n            WHERE user_id = $2 AND cafe_id = $3`,
+  );
+});
+
+test('every projection helper runs on the client its caller passes in', async () => {
+  const tx = fakeTx();
+  await pendingLeaveForOwner(tx, 'c1');
+  await pendingLeaveForManager(tx, 'c1', 'u1');
+  await historyLeaveForOwner(tx, 'c1');
+  await historyLeaveForManager(tx, 'c1');
+  await allLeave(tx, 'c1');
+  await listRosterWithBalances(tx, 'c1');
+  await readMemberWithBalances(tx, 'c1', 'u1');
+  await listProfilesWithBalances(tx, 'c1', true);
+  await listProfilesWithBalances(tx, 'c1', false);
+  assert.equal(tx.calls.length, 9);
+  assert.deepEqual(tx.calls[1].params, ['c1', 'u1']);
+  assert.deepEqual(tx.calls[6].params, ['u1', 'c1']);
+  assert.doesNotMatch(tx.calls[0].text, /\$\{/);
 });

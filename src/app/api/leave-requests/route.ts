@@ -1,5 +1,5 @@
 import { NextResponse, after } from 'next/server';
-import { sql, withTenantTx } from '@/lib/db';
+import { sql, query, withTenantTx } from '@/lib/db';
 import { requireTenantUser, requireManagerInCafe, AuthError } from '@/lib/auth';
 import { ValidationError } from '@/lib/validators';
 import { notifyLeaveSubmitted } from '@/lib/notifications';
@@ -91,8 +91,8 @@ export async function GET(req: Request) {
       // Owners see both pending stages (they can approve directly).
       // Managers only see pending_manager and never their own requests.
       const { rows } = ctx.role === 'owner'
-        ? await pendingLeaveForOwner(ctx.cafeId)
-        : await pendingLeaveForManager(ctx.cafeId, ctx.userId);
+        ? await pendingLeaveForOwner({ query }, ctx.cafeId)
+        : await pendingLeaveForManager({ query }, ctx.cafeId, ctx.userId);
       return NextResponse.json({
         requests: rows.map((r: JoinedLeaveRow) => ({
           ...gateAttachment(r),
@@ -110,8 +110,8 @@ export async function GET(req: Request) {
     if (scope === 'history') {
       requireManagerInCafe(ctx);
       const { rows } = ctx.role === 'owner'
-        ? await historyLeaveForOwner(ctx.cafeId)
-        : await historyLeaveForManager(ctx.cafeId);
+        ? await historyLeaveForOwner({ query }, ctx.cafeId)
+        : await historyLeaveForManager({ query }, ctx.cafeId);
       return NextResponse.json({
         requests: rows.map((r: JoinedLeaveRow) => ({
           ...gateAttachment(r),
@@ -129,7 +129,7 @@ export async function GET(req: Request) {
     if (scope === 'all') {
       requireManagerInCafe(ctx);
       if (ctx.role !== 'owner') throw new AuthError('forbidden', 'Owner access required');
-      const { rows } = await allLeave(ctx.cafeId);
+      const { rows } = await allLeave({ query }, ctx.cafeId);
       return NextResponse.json({
         requests: rows.map((r: JoinedLeaveRow) => ({
           ...gateAttachment(r),

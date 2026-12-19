@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { withTenantTx, sql } from '@/lib/db';
+import { withTenantTx, sql, query } from '@/lib/db';
 import { hashPin, requireTenantUser, requireOwnerInCafe, AuthError } from '@/lib/auth';
 import {
   parseE164,
@@ -31,7 +31,7 @@ export async function GET() {
 
     // Return only members of this cafe. Employment fields (job title, leave, pay,
     // active) are café-scoped and come from cafe_memberships; identity from profiles.
-    const { rows } = await listRosterWithBalances(ctx.cafeId);
+    const { rows } = await listRosterWithBalances({ query }, ctx.cafeId);
     return NextResponse.json({ users: rows.map(serialise) });
   } catch (e) {
     if (e instanceof AuthError) {
