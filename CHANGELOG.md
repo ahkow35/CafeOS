@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-19 — Staff list split into Full-time and Part-time
+
+### What people see
+- Manage staff now shows two collapsible sections, Full-time (owner, manager, staff) and
+  Part-time, each with a head count, both open by default.
+- A name search box filters both sections; a section with no match says "No matches".
+- Each row shows the name, role and the remaining annual and medical leave as before, plus a
+  details button. Reset PIN, Disable/Enable, Remove, hourly rate and claim balance stay on the row.
+- The role-change buttons and the annual/medical -/+ buttons moved into the details panel
+  (one open at a time; Escape closes it and returns to the row's button).
+- Long names wrap instead of pushing the figures off a phone screen.
+
+### Why
+Rows were tall and the list had no way to find a person. UI only: no data or API change.
+Rejected: moving Reset PIN/Disable/Remove into the panel too; kept on the row by Nyan's decision.
+
 ## 2026-12-19 — Leave balances move into one file
 
 ### Summary
