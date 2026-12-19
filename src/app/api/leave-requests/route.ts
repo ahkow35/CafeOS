@@ -2,7 +2,6 @@ import { NextResponse, after } from 'next/server';
 import { sql, withTenantTx } from '@/lib/db';
 import { requireTenantUser, requireManagerInCafe, AuthError } from '@/lib/auth';
 import { ValidationError } from '@/lib/validators';
-import type { LeaveStatus } from '@/lib/workflows/leave';
 import { notifyLeaveSubmitted } from '@/lib/notifications';
 import { isValidOwnAttachmentUrl } from '@/lib/storage';
 import { todayInSingapore } from '@/lib/dateUtils';
