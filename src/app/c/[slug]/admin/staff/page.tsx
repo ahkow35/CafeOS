@@ -253,6 +253,11 @@ export default function AdminStaffPage() {
             toast('Hourly rate is required for part-timers', 'error');
             return;
         }
+        // A half-typed date reads as empty, which would silently mean "today": refuse it instead.
+        if ((document.getElementById('new-staff-start') as HTMLInputElement | null)?.validity.badInput) {
+            toast('Start date is incomplete: finish it or clear it (blank means today)', 'error');
+            return;
+        }
         setCreating(true);
         try {
             const res = await fetch('/api/admin/users', {
