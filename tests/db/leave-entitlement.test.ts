@@ -488,6 +488,27 @@ describe('leave entitlement', { skip }, () => {
     assert.equal((await remaining(s, u, 'annual', 2027)).rem, 18);
   });
 
+  test('café rule change racing a medical claim: no deadlock (the claim holds its membership, then inserts a claim that references the café)', async () => {
+    const pool = await freshDb();
+    const s = await seedCafe(pool);
+    const m = await addMember(pool, s.cafe, 'staff');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    // The claim route: lock the claimant's membership, then (later) insert the claim, whose foreign key takes a key-share lock on the café row.
+    const claim = inTx(pool, m.userId, async (tx) => {
+      await tx.query(`SELECT 1 FROM cafe_memberships WHERE user_id = $1 AND cafe_id = $2 FOR UPDATE`, [m.userId, s.cafe]);
+      await gate;
+      await tx.query(`INSERT INTO medical_claims (cafe_id, user_id, receipt_date, amount_claimed, receipt_url) VALUES ($1, $2, '2027-02-01', 10, 'x')`, [s.cafe, m.userId]);
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    const change = inTx(pool, s.owner, (tx) => changeCafeRules(bc(tx), s.cafe, { defaultAnnual: 20 }, OWNER(s), '2027-02-01'));
+    await waitForBlocked(pool, 'ORDER BY m.id FOR UPDATE OF m'); // the rule change holds the café row and waits for the claimant's membership
+    release();
+    await claim; // with an exclusive café lock this insert would wait on the rule change, and Postgres would abort one of them
+    await change;
+    assert.equal((await pool.query(`SELECT default_annual_entitlement AS d FROM cafes WHERE id = $1`, [s.cafe])).rows[0].d, 20);
+  });
+
   test('the acting owner is re-checked after the locks: a role that changed in between refuses the write', async () => {
     const pool = await freshDb();
     const s = await seedCafe(pool);

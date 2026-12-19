@@ -396,8 +396,10 @@ export async function changeCafeRules(
   clock: string | (() => string) = todayInSingapore,
 ): Promise<CafeRules> {
   await assertCutover(tx);
+  // NO KEY UPDATE, not UPDATE: it still excludes every leave write (they hold the café FOR SHARE), but lets a row that
+  // merely references the café (a medical claim's foreign key) be inserted meanwhile, so a claim never deadlocks with it.
   const cafe = await tx.query<RulesSql & { status: string }>(
-    `SELECT status, default_annual_entitlement, default_medical_entitlement, carry_forward_months FROM cafes WHERE id = $1 FOR UPDATE`,
+    `SELECT status, default_annual_entitlement, default_medical_entitlement, carry_forward_months FROM cafes WHERE id = $1 FOR NO KEY UPDATE`,
     [cafeId],
   );
   if (cafe.rows[0]?.status !== 'active') throw new ActorChangedError();

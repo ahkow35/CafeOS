@@ -64,6 +64,7 @@ export default function AdminStaffPage() {
         pin: '',
         hourly_rate: '',
         role: 'staff' as User['role'],
+        start_date: '',
     });
     const [createdCreds, setCreatedCreds] = useState<{ phone: string; tempPin: string; name: string } | null>(null);
     const [resetPinModal, setResetPinModal] = useState<{ userId: string; userName: string; phone: string } | null>(null);
@@ -264,6 +265,7 @@ export default function AdminStaffPage() {
                     pin: newStaff.pin.trim(),
                     hourly_rate: newStaff.hourly_rate ? parseFloat(newStaff.hourly_rate) : null,
                     role: newStaff.role,
+                    ...(newStaff.start_date ? { start_date: newStaff.start_date } : {}),
                 }),
             });
             const { ok, data, error } = await jsonOrError(res);
@@ -273,7 +275,7 @@ export default function AdminStaffPage() {
             }
             const payload = data as { phone_e164: string; tempPin: string; full_name: string };
             setCreatedCreds({ phone: payload.phone_e164, tempPin: payload.tempPin, name: payload.full_name });
-            setNewStaff({ full_name: '', phone: '', job_title: '', pin: '', hourly_rate: '', role: 'staff' });
+            setNewStaff({ full_name: '', phone: '', job_title: '', pin: '', hourly_rate: '', role: 'staff', start_date: '' });
             setShowAddForm(false);
             await fetchStaff();
             toast('Staff account created', 'success');
@@ -440,6 +442,18 @@ export default function AdminStaffPage() {
                                             <option value="part_timer">Part-timer</option>
                                             <option value="owner">Owner</option>
                                         </select>
+                                    </div>
+                                    <div>
+                                        <label className="form-label" htmlFor="new-staff-start">Start date</label>
+                                        <input
+                                            id="new-staff-start"
+                                            type="date"
+                                            className="form-input"
+                                            value={newStaff.start_date}
+                                            onChange={e => setNewStaff({ ...newStaff, start_date: e.target.value })}
+                                            disabled={creating}
+                                        />
+                                        <div className="text-muted" style={{ fontSize: '0.7rem', marginTop: 4 }}>Blank = today. Used to pro-rate their first year&apos;s leave.</div>
                                     </div>
                                     {newStaff.role === 'part_timer' && (
                                         <div>
