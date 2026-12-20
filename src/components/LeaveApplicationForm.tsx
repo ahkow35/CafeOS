@@ -5,6 +5,7 @@ import { useRouter, useSearchParams, useParams } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { Upload, FileText } from 'lucide-react';
 import { useLeaveFigures, carriedText } from '@/lib/useLeaveFigures';
+import { entitlementNotOpenYet } from '@/lib/leaveRules';
 
 async function jsonOrError(res: Response): Promise<unknown> {
     if (!res.ok) {
@@ -89,7 +90,9 @@ export default function LeaveApplicationForm() {
     const hasBalance = leaveType !== 'special';
     const forChosenDate = figuresCurrent && !!startDate && figuresDate === startDate;
     // Waiting for the figures of the chosen start date (still loading, or the fetch failed): submitting is held back.
-    const checkingBalance = hasBalance && !!startDate && inRange(startDate) && !forChosenDate;
+    // Next year's entitlement opens on its 1 January: annual and medical leave starting then is refused until that day.
+    const notOpenYet = hasBalance && !!startDate ? entitlementNotOpenYet(startDate, today) : null;
+    const checkingBalance = hasBalance && !!startDate && inRange(startDate) && !forChosenDate && !notOpenYet;
     const kindFigures = figures ? (leaveType === 'annual' ? figures.annual : figures.medical) : undefined;
     const availableBalance = Math.max(0, kindFigures?.available ?? 0);
     const overBalance = hasBalance && forChosenDate && daysRequested > availableBalance;
@@ -116,6 +119,11 @@ export default function LeaveApplicationForm() {
 
         if (!inRange(startDate) || !inRange(endDate)) {
             setError(`Leave dates must fall between ${yearStart} and ${yearEnd}.`);
+            return;
+        }
+
+        if (notOpenYet) {
+            setError(notOpenYet);
             return;
         }
 
@@ -290,7 +298,12 @@ export default function LeaveApplicationForm() {
                                 style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}
                                 required
                             />
-                            {kindFigures && hasBalance && startDate && (
+                            {notOpenYet && (
+                                <p role="alert" className="form-hint mt-xs" style={{ fontSize: '0.8rem', color: 'var(--color-warning, #B45309)', fontWeight: 600 }}>
+                                    {notOpenYet} Choose a date in {today.slice(0, 4)}, or apply on or after 1 January.
+                                </p>
+                            )}
+                            {kindFigures && hasBalance && startDate && !notOpenYet && (
                                 <p className="form-hint mt-xs text-muted" style={{ fontSize: '0.75rem' }}>
                                     {kindFigures.remaining} day{kindFigures.remaining === 1 ? '' : 's'} left in {kindFigures.year}
                                     {kindFigures.carried > 0 ? `, plus ${carriedText(kindFigures.carried, kindFigures.carriedExpiresOn)} carried` : ''}
@@ -478,7 +491,7 @@ export default function LeaveApplicationForm() {
                         <button
                             type="submit"
                             className="btn btn-primary btn-block btn-lg"
-                            disabled={submitting || daysRequested === 0 || overBalance || checkingBalance}
+                            disabled={submitting || daysRequested === 0 || overBalance || checkingBalance || !!notOpenYet}
                             title={overBalance ? `Insufficient balance (${availableBalance} days available)` : undefined}
                         >
                             {submitting ? (uploading ? 'Uploading Proof...' : 'Submitting...') : 'Submit Request'}

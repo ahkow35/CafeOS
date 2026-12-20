@@ -6,7 +6,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   entitlementFor, proRate, proRatedMonths, remainingIn, carriedAvailable, cutoffDate, figuresFor, carriedToUse,
-  allowedLeaveRange, annualNotSet, emptyLedger, ledgerKey, parseEntitlement, parseEntitlementOverride,
+  allowedLeaveRange, annualNotSet, entitlementNotOpenYet, emptyLedger, ledgerKey, parseEntitlement, parseEntitlementOverride,
   parseCarryMonths, parseStartDate, parseAdjustment, isRealDate, annualNotSetFor,
   type CafeRules, type Ledger, type MemberTerms,
 } from '../src/lib/leaveRules';
@@ -166,6 +166,10 @@ describe('cutoff and carry-forward', () => {
 describe('dates and input', () => {
   test('the range is 1 January of last year (back-dating) to 31 December of next year, never before 2026', () => {
     assert.deepEqual(allowedLeaveRange('2026-12-19'), { min: '2026-01-01', max: '2027-12-31' });
+    assert.equal(entitlementNotOpenYet('2027-01-01', '2026-12-31'), '2027 leave entitlement opens on 1 January 2027.');
+    assert.equal(entitlementNotOpenYet('2027-01-01', '2027-01-01'), null);
+    assert.equal(entitlementNotOpenYet('2026-12-31', '2026-12-20'), null);
+    assert.equal(entitlementNotOpenYet('2026-03-01', '2027-01-10'), null);
     assert.deepEqual(allowedLeaveRange('2027-01-01'), { min: '2026-01-01', max: '2028-12-31' });
     assert.deepEqual(allowedLeaveRange('2028-06-30'), { min: '2027-01-01', max: '2029-12-31' });
   });

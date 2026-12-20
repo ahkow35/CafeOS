@@ -15,6 +15,12 @@ async function cafeWithRules(rules: Record<string, number>) {
   return { cafeId, owner };
 }
 
+/**
+ * Carried days come from the year before this one. Until 1 January 2027 that is 2025, before the first leave year, so
+ * these four run from then on; until then the same rules are covered with a set date in tests/db/leave-entitlement.test.ts.
+ */
+const NO_YEAR_BEFORE = { skip: thisYear() - 1 < 2026 ? 'needs a leave year before this one: runs from 1 January 2027' : false };
+
 export function leaveEntitlementCases(): void {
   describe('leave rules: the café defaults and carry-forward period', () => {
     test('a new café starts at 14, 14 and no carry-forward; only its owner can read or change them', async () => {
@@ -216,18 +222,21 @@ export function leaveEntitlementCases(): void {
   });
 
   describe('leave entitlement: applying, carried days and the figures shown', () => {
-    /** A member of a café with 3 months of carry-forward who took `taken` days this year, so `14 - taken` are unused. */
+    /**
+     * A member of a café with 3 months of carry-forward who took `taken` days LAST year, so `14 - taken` carry into
+     * this year (`next`). Bookings go into this year: next year's leave opens only on its 1 January.
+     */
     async function carrier(taken: number) {
       const { cafeId, owner } = await cafeWithRules({ carry_forward_months: 3 });
       const who = await newMember('staff', cafeId);
-      const y = thisYear();
+      const y = thisYear() - 1;
       await row(`INSERT INTO leave_requests (cafe_id, user_id, leave_type, start_date, end_date, days_requested, status, counted_year)
                  VALUES ($1, $2, 'annual', $3, $4, $5, 'approved', $6)`, [cafeId, who.id, `${y}-01-05`, `${y}-01-${String(4 + taken).padStart(2, '0')}`, taken, y]);
       return { cafeId, owner, who, y };
     }
     const ask = (who: Person, start: string, end: string) => api('POST', '/api/leave-requests', { as: who, body: { leave_type: 'annual', start_date: start, end_date: end } });
 
-    test('unused days carry into the next year up to the cutoff, are used first, and the figure the form shows matches', async () => {
+    test('unused days carry into the next year up to the cutoff, are used first, and the figure the form shows matches', NO_YEAR_BEFORE, async () => {
       const { cafeId, who, y } = await carrier(9); // 5 unused
       const next = y + 1;
       const f = await api('GET', `/api/leave-figures?date=${next}-02-02`, { as: who });
@@ -243,7 +252,7 @@ export function leaveEntitlementCases(): void {
       assert.equal(await remainingOf(who.id, 'annual', next, cafeId), 13);
     });
 
-    test('double spend: two requests sent at once cannot both take the same carried days', async () => {
+    test('double spend: two requests sent at once cannot both take the same carried days', NO_YEAR_BEFORE, async () => {
       const { who, y, cafeId } = await carrier(9);
       const next = y + 1;
       const [a, b] = await Promise.all([ask(who, `${next}-02-02`, `${next}-02-06`), ask(who, `${next}-03-02`, `${next}-03-06`)]);
@@ -254,7 +263,7 @@ export function leaveEntitlementCases(): void {
       assert.equal(await remainingOf(who.id, 'annual', next, cafeId), 14 - 5);
     });
 
-    test('over the combined figure is refused with the usual message; carried days never cover medical leave', async () => {
+    test('over the combined figure is refused with the usual message; carried days never cover medical leave', NO_YEAR_BEFORE, async () => {
       const { who, y } = await carrier(9);
       const next = y + 1;
       const r = await ask(who, `${next}-02-02`, `${next}-02-21`); // 20 days > 14 + 5
@@ -274,7 +283,7 @@ export function leaveEntitlementCases(): void {
 
     test('the figures endpoint refuses dates outside the allowed range and bad dates', async () => {
       const who = await newMember('staff');
-      expectStatus(await api('GET', `/api/leave-figures?date=${leaveYear() + 1}-01-01`, { as: who }), 400);
+      expectStatus(await api('GET', `/api/leave-figures?date=${thisYear() + 2}-01-01`, { as: who }), 400);
       expectStatus(await api('GET', `/api/leave-figures?date=2025-12-31`, { as: who }), 400);
       expectStatus(await api('GET', `/api/leave-figures?date=tomorrow`, { as: who }), 400);
       expectStatus(await api('GET', `/api/leave-figures`, { as: who }), 200);
@@ -292,7 +301,7 @@ export function leaveEntitlementCases(): void {
       assert.equal((await row<{ n: string }>(`SELECT COUNT(*) AS n FROM leave_requests WHERE user_id = $1`, [who.id]))!.n, '0');
     });
 
-    test('rejecting or cancelling gives the carried days back with no refund step', async () => {
+    test('rejecting or cancelling gives the carried days back with no refund step', NO_YEAR_BEFORE, async () => {
       const { who, y, cafeId, owner } = await carrier(9);
       const next = y + 1;
       const r = await ask(who, `${next}-02-02`, `${next}-02-06`);

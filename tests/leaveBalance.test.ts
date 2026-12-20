@@ -37,6 +37,18 @@ test('special leave reads and writes no balance: placing it runs no SQL', async 
   assert.deepEqual(tx.calls, []);
 });
 
+test("special leave has no entitlement, so next year's dates are not held back to 1 January", async () => {
+  const tx = fakeTx();
+  const p = await placeLeave(tx, { cafeId: 'c1', member, leaveType: 'special', startDate: '2027-01-04', endDate: '2027-01-04', days: 1, today: '2026-12-20' });
+  assert.deepEqual(p, { countedYear: 2027, carriedDays: 0 });
+});
+
+test("next year's annual leave is refused before any SQL runs", async () => {
+  const tx = fakeTx();
+  await assert.rejects(placeLeave(tx, { cafeId: 'c1', member, leaveType: 'annual', startDate: '2027-04-06', endDate: '2027-04-07', days: 2, today: '2026-12-20' }), /2027 leave entitlement opens on 1 January 2027/);
+  assert.deepEqual(tx.calls, []);
+});
+
 test('an unknown leave type is refused and runs no SQL', async () => {
   const tx = fakeTx();
   await assert.rejects(placeLeave(tx, { cafeId: 'c1', member, leaveType: 'weird', startDate: '2026-12-22', endDate: '2026-12-22', days: 1, today: '2026-12-20' }), UnknownLeaveTypeError);

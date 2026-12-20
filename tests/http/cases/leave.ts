@@ -1,7 +1,7 @@
 /** Leave: applying, the two-stage approval, cancel/delete, and the balance after each. */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { api, env, newMember, row, leaveYear, thisYear, remainingOf, type Person, type Role } from '../harness';
+import { bookableDates, api, env, newMember, row, leaveYear, thisYear, remainingOf, type Person, type Role } from '../harness';
 import { byId, expectStatus, refuse, stampIs, type Cell } from './util';
 import { todayInSingapore } from '../../../src/lib/dateUtils';
 
@@ -51,8 +51,8 @@ export function leaveCases(): void {
     for (const [role, status, stamp] of START) {
       test(`${role} applies for 3 days -> ${status}, balance ${START_BALANCE} -> ${START_BALANCE - 3}`, async () => {
         const who = await newMember(role);
-        const y = leaveYear();
-        const r = await api('POST', '/api/leave-requests', { as: who, body: { leave_type: 'annual', start_date: `${y}-05-01`, end_date: `${y}-05-03` } });
+        const [start, end] = bookableDates(3);
+        const r = await api('POST', '/api/leave-requests', { as: who, body: { leave_type: 'annual', start_date: start, end_date: end } });
         expectStatus(r, 201);
         const stored = await byId('leave_requests', r.json.request.id);
         assert.deepEqual([stored?.status, stored?.days_requested, stored?.is_retrospective], [status, 3, false]);
@@ -72,7 +72,7 @@ export function leaveCases(): void {
       const stored = await byId('leave_requests', r.json.request.id);
       assert.deepEqual([stored?.is_retrospective, stored?.counted_year, stored?.carried_days], [true, y, 0]);
       assert.equal(await remainingOf(who.id, 'annual', y), START_BALANCE - 1);
-      assert.equal(await annual(who.id), START_BALANCE, 'next year is untouched');
+      assert.equal(await remainingOf(who.id, 'annual', y + 1), START_BALANCE, 'the next year is untouched');
     });
 
     test('dates before 2026, before last year, or after next year are refused and leave nothing behind', async () => {
@@ -86,6 +86,17 @@ export function leaveCases(): void {
         assert.match(r.json.error, /^Leave dates must fall between \d{4}-01-01 and \d{4}-12-31$/);
       }
       assert.equal((await row<{ n: string }>(`SELECT COUNT(*) AS n FROM leave_requests WHERE user_id = $1`, [who.id]))!.n, '0');
+    });
+
+    // Medical leave gets the same refusal (tests/db/leave-entitlement.test.ts); over HTTP it first needs a certificate.
+    test("next year's annual leave is refused until its 1 January, and leaves nothing behind", async () => {
+      const who = await newMember('staff');
+      const next = thisYear() + 1;
+      const r = await api('POST', '/api/leave-requests', { as: who, body: { leave_type: 'annual', start_date: `${next}-04-06`, end_date: `${next}-04-07` } });
+      expectStatus(r, 400);
+      assert.equal(r.json.error, `${next} leave entitlement opens on 1 January ${next}.`);
+      assert.equal((await row<{ n: string }>(`SELECT COUNT(*) AS n FROM leave_requests WHERE user_id = $1`, [who.id]))!.n, '0');
+      assert.equal(await remainingOf(who.id, 'annual', next), START_BALANCE);
     });
 
     test('refusals leave the balance alone', async () => {

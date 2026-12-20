@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-20 — Next year's leave opens on 1 January
+
+### What people see
+- Annual and medical leave that starts next year can no longer be applied for before 1 January of that year. The apply
+  form shows "2027 leave entitlement opens on 1 January 2027." under the start date and keeps Submit greyed out; the server
+  refuses it with the same message. Special Leave (no allowance) is not held back. A request that starts on or before
+  31 December and runs into January is still accepted and counts to the year it starts in.
+- Requests for next year made before this change stay as they are.
+
 ## 2026-12-20 — Leave entitlement, 1 January reset and carry-forward (schema change)
 
 ### What people see
