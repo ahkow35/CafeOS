@@ -27,7 +27,8 @@ export default function StaffManifestPage() {
     const toast = useToast();
 
     const [staff, setStaff] = useState<User[]>([]);
-    const [edits, setEdits] = useState<Record<string, Partial<User>>>({});
+    // Days to add (positive) or subtract (negative) per person; the server applies the difference to this year.
+    const [edits, setEdits] = useState<Record<string, { annual?: number; medical?: number }>>({});
     const [loadingData, setLoadingData] = useState(true);
     const [saving, setSaving] = useState<string | null>(null);
 
@@ -52,8 +53,9 @@ export default function StaffManifestPage() {
         if (isOwner) fetchStaff();
     }, [loading, user, profile, isOwner, fetchStaff, router]);
 
-    const handleInputChange = (userId: string, field: 'annual_leave_balance' | 'medical_leave_balance', value: string) => {
-        const numValue = parseInt(value) || 0;
+    const handleInputChange = (userId: string, field: 'annual' | 'medical', value: string) => {
+        // Kept as typed (2.5 stays 2.5): the server refuses a fraction with a message instead of this page quietly rounding it.
+        const numValue = Number(value) || 0;
         setEdits(prev => ({
             ...prev,
             [userId]: {
@@ -63,20 +65,24 @@ export default function StaffManifestPage() {
         }));
     };
 
-    const hasChanges = (userId: string) => !!edits[userId];
+    const hasChanges = (userId: string) => !!edits[userId] && (edits[userId].annual !== 0 || edits[userId].medical !== 0) && (!!edits[userId].annual || !!edits[userId].medical);
 
     const saveChanges = async (userId: string) => {
         const userEdits = edits[userId];
         if (!userEdits) return;
+        const body: Record<string, number> = {};
+        if (userEdits.annual) body.annual_leave_adjustment = userEdits.annual;
+        if (userEdits.medical) body.medical_leave_adjustment = userEdits.medical;
+        if (Object.keys(body).length === 0) return;
 
         setSaving(userId);
         try {
-            const { user: updated } = await jsonOrError(await fetch(`/api/admin/users/${userId}`, {
+            await jsonOrError(await fetch(`/api/admin/users/${userId}`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(userEdits),
-            })) as { user: User };
-            setStaff(prev => prev.map(u => u.id === userId ? { ...u, ...updated } : u));
+                body: JSON.stringify(body),
+            }));
+            await fetchStaff();
             setEdits(prev => {
                 const next = { ...prev };
                 delete next[userId];
@@ -100,7 +106,7 @@ export default function StaffManifestPage() {
                 <div className="container">
                     <section className="page-header animate-in">
                         <h1 className="page-title">Leave balances</h1>
-                        <p className="page-subtitle">Edit leave balances</p>
+                        <p className="page-subtitle">Add or subtract days from this year&apos;s leave. Remaining can go below zero.</p>
                     </section>
 
                     {loadingData ? (
@@ -126,8 +132,8 @@ export default function StaffManifestPage() {
 
                             {staff.map(member => {
                                 const localEdit = edits[member.id];
-                                const annual = localEdit?.annual_leave_balance ?? member.annual_leave_balance;
-                                const medical = localEdit?.medical_leave_balance ?? member.medical_leave_balance;
+                                const annual = localEdit?.annual ?? 0;
+                                const medical = localEdit?.medical ?? 0;
                                 const isDirty = hasChanges(member.id);
                                 const isSaving = saving === member.id;
 
@@ -148,6 +154,9 @@ export default function StaffManifestPage() {
                                             <div style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)' }}>
                                                 {member.role}
                                             </div>
+                                            <div style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)' }}>
+                                                Left: annual {member.annual_leave_balance}, medical {member.medical_leave_balance}
+                                            </div>
                                         </div>
 
                                         <div style={{ padding: '0 4px' }}>
@@ -158,12 +167,16 @@ export default function StaffManifestPage() {
                                                     padding: '4px',
                                                     textAlign: 'center',
                                                     height: '36px',
-                                                    background: localEdit?.annual_leave_balance !== undefined ? 'var(--color-white)' : 'transparent',
+                                                    background: localEdit?.annual !== undefined ? 'var(--color-white)' : 'transparent',
                                                     fontWeight: 'var(--font-weight-bold)',
                                                     color: 'var(--color-black)'
                                                 }}
-                                                value={annual}
-                                                onChange={(e) => handleInputChange(member.id, 'annual_leave_balance', e.target.value)}
+                                                aria-label={`Days to add or subtract from annual leave for ${member.full_name}`}
+                                                placeholder="+/- days"
+                                                min={-365}
+                                                max={365}
+                                                value={localEdit?.annual === undefined ? '' : annual}
+                                                onChange={(e) => handleInputChange(member.id, 'annual', e.target.value)}
                                             />
                                         </div>
 
@@ -175,12 +188,16 @@ export default function StaffManifestPage() {
                                                     padding: '4px',
                                                     textAlign: 'center',
                                                     height: '36px',
-                                                    background: localEdit?.medical_leave_balance !== undefined ? 'var(--color-white)' : 'transparent',
+                                                    background: localEdit?.medical !== undefined ? 'var(--color-white)' : 'transparent',
                                                     fontWeight: 'var(--font-weight-bold)',
                                                     color: 'var(--color-black)'
                                                 }}
-                                                value={medical}
-                                                onChange={(e) => handleInputChange(member.id, 'medical_leave_balance', e.target.value)}
+                                                aria-label={`Days to add or subtract from medical leave for ${member.full_name}`}
+                                                placeholder="+/- days"
+                                                min={-365}
+                                                max={365}
+                                                value={localEdit?.medical === undefined ? '' : medical}
+                                                onChange={(e) => handleInputChange(member.id, 'medical', e.target.value)}
                                             />
                                         </div>
 

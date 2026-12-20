@@ -50,6 +50,13 @@ function localSql(strings: TemplateStringsArray, ...values: unknown[]) {
 
 export const sql: typeof vercelSql = localPool ? (localSql as unknown as typeof vercelSql) : vercelSql;
 
+/**
+ * Every transaction the app opens marks itself with this transaction-local setting. The leave cut-over
+ * (db/migrations/2026-12-20-leave-cutover.sql) installs a trigger that refuses a change to a legacy leave
+ * balance or a role unless the mark is set: the old app cannot set it, this one always does.
+ */
+const MARK_CUTOVER = `SELECT set_config('cafeos.cutover', 'on', TRUE)`;
+
 async function connect(): Promise<VercelPoolClient> {
   if (localPool) return (await localPool.connect()) as unknown as VercelPoolClient;
   return vercelDb.connect();
@@ -113,6 +120,7 @@ export async function withTx<T>(
   const client = await connect();
   try {
     await client.query('BEGIN');
+    await client.query(MARK_CUTOVER);
     await client.query(`SELECT set_config('app.actor_id', $1, TRUE)`, [actorId]);
     const out = await fn(client);
     await client.query('COMMIT');
@@ -136,6 +144,7 @@ export async function withPlainTx<T>(
   const client = await connect();
   try {
     await client.query('BEGIN');
+    await client.query(MARK_CUTOVER);
     const out = await fn(client);
     await client.query('COMMIT');
     return out;
@@ -167,6 +176,7 @@ export async function withTenantTx<T>(
   const client = await connect();
   try {
     await client.query('BEGIN');
+    await client.query(MARK_CUTOVER);
     await client.query(`SELECT set_config('app.actor_id', $1, TRUE)`, [ctx.userId]);
     await client.query(`SELECT set_config('app.cafe_id', $1, TRUE)`, [ctx.cafeId]);
     if (ctx.impersonatorId) {

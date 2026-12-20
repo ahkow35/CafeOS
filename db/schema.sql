@@ -67,6 +67,13 @@ CREATE TABLE IF NOT EXISTS public.cafes (
     stripe_subscription_id TEXT UNIQUE,
     trial_ends_at          TIMESTAMPTZ,
     subscription_status    TEXT,
+    -- Leave rules (owner-only settings). Mirrors db/migrations/2026-12-20-leave-entitlement-schema.sql.
+    default_annual_entitlement  INTEGER NOT NULL DEFAULT 14
+        CONSTRAINT cafes_default_annual_entitlement_range CHECK (default_annual_entitlement BETWEEN 0 AND 365),
+    default_medical_entitlement INTEGER NOT NULL DEFAULT 14
+        CONSTRAINT cafes_default_medical_entitlement_range CHECK (default_medical_entitlement BETWEEN 0 AND 365),
+    carry_forward_months        INTEGER NOT NULL DEFAULT 0
+        CONSTRAINT cafes_carry_forward_months_range CHECK (carry_forward_months BETWEEN 0 AND 12),
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT cafes_slug_format
@@ -97,6 +104,19 @@ CREATE TABLE IF NOT EXISTS public.cafe_memberships (
     hourly_rate           NUMERIC(10,2),
     -- Per-café employment switch (distinct from `status` and profiles.is_active).
     employment_active     BOOLEAN NOT NULL DEFAULT TRUE,
+    -- Leave entitlement terms (see db/migrations/2026-12-20-leave-entitlement-schema.sql).
+    -- annual_leave_balance / medical_leave_balance above are LEGACY: frozen at the cut-over and no longer
+    -- read or written by the app. Empty start_date = joined before 2026 (never pro-rated).
+    -- NULL entitlement = use the café default (for a part-timer's annual leave: "Not set", 0 days).
+    start_date            DATE
+        CONSTRAINT cafe_memberships_start_date_range CHECK (start_date BETWEEN DATE '2000-01-01' AND DATE '2100-12-31'),
+    annual_entitlement    INTEGER
+        CONSTRAINT cafe_memberships_annual_entitlement_range CHECK (annual_entitlement BETWEEN 0 AND 365),
+    medical_entitlement   INTEGER
+        CONSTRAINT cafe_memberships_medical_entitlement_range CHECK (medical_entitlement BETWEEN 0 AND 365),
+    -- TRUE for a membership created after the leave cut-over: a re-run of the cut-over never snapshots
+    -- its unused legacy default as a real balance. Never cleared by the rollback.
+    created_after_cutover BOOLEAN NOT NULL DEFAULT FALSE,
     created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (cafe_id, user_id)
 );
@@ -175,6 +195,16 @@ CREATE TABLE IF NOT EXISTS public.leave_requests (
     manager_action_at   TIMESTAMPTZ,
     owner_action_by     UUID REFERENCES public.profiles(id),
     owner_action_at     TIMESTAMPTZ,
+    -- Leave year the request counts to. New code always sets it (the start date's year). EMPTY means a
+    -- request made by the old code, which already took its days off the 2026 legacy balance: it counts to 2026.
+    counted_year        INTEGER
+        CONSTRAINT leave_requests_counted_year_range CHECK (counted_year BETWEEN 2026 AND 2100),
+    -- Days of this request taken from the previous year's carried-forward days (annual leave only).
+    -- The check names 'special' on purpose: db/migrations/2026-12-19-special-leave.sql drops every leave_type
+    -- check that does not, so a re-run of that older file must not take this bound away.
+    carried_days        INTEGER NOT NULL DEFAULT 0
+        CONSTRAINT leave_requests_carried_days_range
+        CHECK (carried_days >= 0 AND carried_days <= days_requested AND (carried_days = 0 OR leave_type NOT IN ('medical', 'special'))),
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT leave_requests_leave_type_check
@@ -191,6 +221,67 @@ CREATE INDEX IF NOT EXISTS idx_leave_requests_user   ON public.leave_requests(us
 CREATE INDEX IF NOT EXISTS idx_leave_requests_status ON public.leave_requests(status);
 CREATE INDEX IF NOT EXISTS idx_leave_cafe_user       ON public.leave_requests(cafe_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_leave_cafe_status     ON public.leave_requests(cafe_id, status);
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- LEAVE ENTITLEMENT, YEARLY RECORDS AND THE CUT-OVER RECORD
+-- Mirrors db/migrations/2026-12-20-leave-entitlement-schema.sql.
+-- ─────────────────────────────────────────────────────────────────────────────
+-- The one SQL copy of the entitlement rule (the app has its own TypeScript copy in src/lib/leaveRules.ts;
+-- tests/db/leave-entitlement-rule.test.ts checks the two agree). Full-timers on the café default are
+-- pro-rated in their joining year (full months from the joining month if they join on the 1st, else from
+-- the next month, divided by 12, rounded half up); a typed override is used as typed; a part-timer with
+-- no override has no annual leave; medical leave is never pro-rated; 0 before the start year.
+CREATE OR REPLACE FUNCTION public.leave_entitlement(
+    p_kind TEXT, p_role TEXT, p_start DATE, p_override INTEGER, p_default INTEGER, p_year INTEGER)
+RETURNS INTEGER LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE
+        WHEN p_start IS NOT NULL AND EXTRACT(YEAR FROM p_start)::int > p_year THEN 0
+        WHEN p_override IS NOT NULL THEN p_override
+        WHEN p_kind = 'medical' THEN p_default
+        WHEN p_role = 'part_timer' THEN 0
+        WHEN p_start IS NOT NULL AND EXTRACT(YEAR FROM p_start)::int = p_year THEN
+            (p_default * (CASE WHEN EXTRACT(DAY FROM p_start)::int = 1
+                               THEN 13 - EXTRACT(MONTH FROM p_start)::int
+                               ELSE 12 - EXTRACT(MONTH FROM p_start)::int END) + 6) / 12
+        ELSE p_default
+    END
+$$;
+
+-- One record per person, per leave year, per kind. Remaining is derived (entitlement + adjustment - days
+-- taken), never stored. The person key points at the café membership (café and person together), so a
+-- record cannot exist for someone who is not a member of that café, and it goes when the membership goes.
+CREATE TABLE IF NOT EXISTS public.leave_years (
+    cafe_id     UUID NOT NULL,
+    user_id     UUID NOT NULL,
+    year        INTEGER NOT NULL CONSTRAINT leave_years_year_range CHECK (year BETWEEN 2026 AND 2100),
+    kind        TEXT NOT NULL CONSTRAINT leave_years_kind_check CHECK (kind IN ('annual', 'medical')),
+    entitlement INTEGER NOT NULL CONSTRAINT leave_years_entitlement_range CHECK (entitlement BETWEEN 0 AND 365),
+    adjustment  INTEGER NOT NULL DEFAULT 0,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT leave_years_pkey PRIMARY KEY (cafe_id, user_id, year, kind),
+    CONSTRAINT leave_years_membership_fk FOREIGN KEY (cafe_id, user_id)
+        REFERENCES public.cafe_memberships (cafe_id, user_id) ON DELETE CASCADE
+);
+
+-- The cut-over record: exists once the leave balances have moved to leave_years. Single row, write-once.
+-- New code refuses leave writes while it is missing. Created by db/migrations/2026-12-20-leave-cutover.sql
+-- on a live database, and by the end of this file on a fresh one.
+CREATE TABLE IF NOT EXISTS public.leave_cutover (
+    id          BOOLEAN PRIMARY KEY DEFAULT TRUE CONSTRAINT leave_cutover_single_row CHECK (id),
+    cut_over_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE OR REPLACE FUNCTION public.leave_cutover_write_once()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'leave_cutover is write-once';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_leave_cutover_write_once ON public.leave_cutover;
+CREATE TRIGGER trg_leave_cutover_write_once
+    BEFORE UPDATE ON public.leave_cutover
+    FOR EACH ROW EXECUTE FUNCTION public.leave_cutover_write_once();
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- MEDICAL CLAIMS
@@ -656,7 +747,21 @@ CREATE TRIGGER trg_assert_cafe_match
     BEFORE INSERT OR UPDATE ON public.special_leave_types
     FOR EACH ROW EXECUTE FUNCTION public.assert_cafe_match();
 
+DROP TRIGGER IF EXISTS trg_assert_cafe_match ON public.leave_years;
+CREATE TRIGGER trg_assert_cafe_match
+    BEFORE INSERT OR UPDATE ON public.leave_years
+    FOR EACH ROW EXECUTE FUNCTION public.assert_cafe_match();
+
 DROP TRIGGER IF EXISTS trg_assert_cafe_match ON public.medical_claims;
 CREATE TRIGGER trg_assert_cafe_match
     BEFORE INSERT OR UPDATE ON public.medical_claims
     FOR EACH ROW EXECUTE FUNCTION public.assert_cafe_match();
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- A FRESH database has nothing to switch over, so it is born cut over. Only when it has no members yet:
+-- re-running this file on a live database must never create the record (that is the cut-over migration's job).
+-- ─────────────────────────────────────────────────────────────────────────────
+INSERT INTO public.leave_cutover (id)
+SELECT TRUE
+ WHERE NOT EXISTS (SELECT 1 FROM public.cafe_memberships)
+ON CONFLICT DO NOTHING;

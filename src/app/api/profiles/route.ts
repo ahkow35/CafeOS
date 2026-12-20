@@ -17,7 +17,7 @@ export async function GET() {
     const ctx = await requireTenantUser();
     const includeInactive = ctx.role === 'owner';
 
-    const { rows } = await listProfilesWithBalances(ctx.cafeId, includeInactive);
+    const rows = await listProfilesWithBalances(ctx.cafeId, includeInactive);
 
     // Privacy: only managers/owners may see contact + pay + leave fields. Staff and
     // part-timers get a minimal roster (their own sensitive data is on /api/auth/me).

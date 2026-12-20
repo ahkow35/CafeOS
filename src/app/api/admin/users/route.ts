@@ -10,7 +10,9 @@ import {
   parseHourlyRate,
   ValidationError,
 } from '@/lib/validators';
-import { listRosterWithBalances, type MemberRosterRow } from '@/lib/leaveBalance';
+import { listRosterWithBalances, lockMemberCreation, LeaveUnavailableError, ActorChangedError, type MemberRosterRow } from '@/lib/leaveBalance';
+import { parseStartDate } from '@/lib/leaveRules';
+import { todayInSingapore } from '@/lib/dateUtils';
 
 export const runtime = 'nodejs';
 
@@ -31,7 +33,7 @@ export async function GET() {
 
     // Return only members of this cafe. Employment fields (job title, leave, pay,
     // active) are café-scoped and come from cafe_memberships; identity from profiles.
-    const { rows } = await listRosterWithBalances(ctx.cafeId);
+    const rows = await listRosterWithBalances(ctx.cafeId);
     return NextResponse.json({ users: rows.map(serialise) });
   } catch (e) {
     if (e instanceof AuthError) {
@@ -61,6 +63,8 @@ export async function POST(req: Request) {
     const role = parseRole(body.role ?? 'staff');
     const pin = parsePin(body.pin);
     const hourly_rate = parseHourlyRate(body.hourly_rate);
+    // A blank start date means "start today" for a new hire (Singapore date, read after the café lock below).
+    const typedStart = 'start_date' in body ? parseStartDate(body.start_date) : null;
 
     const { rows: existing } = await sql`SELECT id FROM profiles WHERE phone_e164 = ${phone_e164} LIMIT 1`;
     if (existing.length > 0) {
@@ -72,6 +76,10 @@ export async function POST(req: Request) {
     // Create the global profile (identity) and the café membership (which now
     // carries employment: job title, pay, leave defaults, active flag) atomically.
     const created = await withTenantTx(ctx, async (tx) => {
+      // Lock order: the café row (shared) first, so a change to the café's leave rules and this hire cannot interleave;
+      // then the acting owner's membership row, whose role and access are re-checked (a second owner may have demoted them).
+      await lockMemberCreation(tx, ctx.cafeId, { userId: ctx.userId, role: ctx.role });
+      const startDate = typedStart ?? todayInSingapore();
       const { rows } = await tx.query(
         `INSERT INTO profiles (phone_e164, full_name, pin_hash, is_active, pin_set_at)
          VALUES ($1, $2, $3, TRUE, NOW())
@@ -86,9 +94,9 @@ export async function POST(req: Request) {
       };
 
       await tx.query(
-        `INSERT INTO cafe_memberships (cafe_id, user_id, role, status, job_title, hourly_rate)
-         VALUES ($1, $2, $3, 'active', $4, $5)`,
-        [ctx.cafeId, profile.id, role, job_title, hourly_rate],
+        `INSERT INTO cafe_memberships (cafe_id, user_id, role, status, job_title, hourly_rate, start_date)
+         VALUES ($1, $2, $3, 'active', $4, $5, $6)`,
+        [ctx.cafeId, profile.id, role, job_title, hourly_rate, startDate],
       );
 
       return profile;
@@ -107,6 +115,8 @@ export async function POST(req: Request) {
     });
   } catch (e) {
     if (e instanceof ValidationError) return NextResponse.json({ error: e.message }, { status: 400 });
+    if (e instanceof LeaveUnavailableError) return NextResponse.json({ error: e.message }, { status: 503 });
+    if (e instanceof ActorChangedError) return NextResponse.json({ error: e.message }, { status: 409 });
     if (e instanceof AuthError) {
       const status = e.code === 'unauthorized' ? 401 : 403;
       return NextResponse.json({ error: e.message }, { status });

@@ -13,6 +13,7 @@ import TelegramLinkButton from '@/components/TelegramLinkButton';
 import { BarChart3, Plus, Clock, History, Inbox, Receipt } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
 import { leaveTypeLabel } from '@/lib/workflows/labels';
+import { useLeaveFigures, carriedText } from '@/lib/useLeaveFigures';
 
 async function jsonOrError(res: Response): Promise<unknown> {
     if (!res.ok) {
@@ -31,6 +32,8 @@ export default function LeavePage() {
     const { slug } = useParams<{ slug: string }>();
     const toast = useToast();
 
+    const { data: figuresReply, error: figuresError, reload: reloadFigures } = useLeaveFigures('');
+    const figures = figuresReply?.figures;
     const [requests, setRequests] = useState<LeaveRequest[]>([]);
     const [requestsLoading, setRequestsLoading] = useState(true);
     const [fetchError, setFetchError] = useState<string | null>(null);
@@ -75,6 +78,7 @@ export default function LeavePage() {
             await jsonOrError(await fetch(`/api/leave-requests/${requestId}`, { method: 'DELETE' }));
             await refreshProfile();
             await fetchLeaveRequests();
+            reloadFigures();
         } catch (err) {
             console.error('Failed to cancel request:', err);
             toast(err instanceof Error ? err.message : 'Failed to cancel request. Please try again.', 'error');
@@ -107,9 +111,11 @@ export default function LeavePage() {
                             <BarChart3 size={20} />
                             <span>Your Balance</span>
                         </h2>
+                        {figuresError && !figures && <div className="form-error mb-md">{figuresError}</div>}
                         <LeaveBalanceCard
-                            annualBalance={profile?.annual_leave_balance ?? 0}
-                            medicalBalance={profile?.medical_leave_balance ?? 0}
+                            annualBalance={figures ? figures.annual.available : '-'}
+                            medicalBalance={figures ? figures.medical.available : '-'}
+                            carriedNote={figures && figures.annual.carried > 0 ? `incl. ${carriedText(figures.annual.carried, figures.annual.carriedExpiresOn)} carried` : null}
                         />
                     </section>
 

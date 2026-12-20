@@ -83,6 +83,90 @@
       "error": "Your session has expired. Please sign in again."
     }
   },
+  "admin users PATCH | absolute annual balance | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Leave balances are changed by adding or subtracting days (annual_leave_adjustment, medical_leave_adjustment)"
+    }
+  },
+  "admin users PATCH | absolute medical balance | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Leave balances are changed by adding or subtracting days (annual_leave_adjustment, medical_leave_adjustment)"
+    }
+  },
+  "admin users PATCH | adjustment fraction | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Annual leave adjustment must be a whole number"
+    }
+  },
+  "admin users PATCH | adjustment of zero | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Annual leave adjustment must not be 0"
+    }
+  },
+  "admin users PATCH | adjustment over 365 | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Medical leave adjustment must be between -365 and 365 days"
+    }
+  },
+  "admin users PATCH | adjustment | by mgr": {
+    "status": 403,
+    "body": {
+      "error": "Owner access required"
+    }
+  },
+  "admin users PATCH | adjustment | other cafe owner": {
+    "status": 404,
+    "body": {
+      "error": "User not found in this cafe"
+    }
+  },
+  "admin users PATCH | annual entitlement over 365 | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Annual entitlement must be between 0 and 365 days"
+    }
+  },
+  "admin users PATCH | clear a post-cut-over start date with empty text | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Start date cannot be cleared for someone who joined after leave tracking began"
+    }
+  },
+  "admin users PATCH | clear a post-cut-over start date with null | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Start date cannot be cleared for someone who joined after leave tracking began"
+    }
+  },
+  "admin users PATCH | entitlement fraction | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Annual entitlement must be a whole number"
+    }
+  },
+  "admin users PATCH | medical entitlement negative | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Medical entitlement must be between 0 and 365 days"
+    }
+  },
+  "admin users PATCH | start date not real | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Start date is not a real date"
+    }
+  },
+  "admin users POST | bad start date | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Start date must be YYYY-MM-DD"
+    }
+  },
   "cafe access | create task | assignee does not exist": {
     "status": 400,
     "body": {
@@ -682,6 +766,24 @@
       "error": "end_date must be on or after start_date"
     }
   },
+  "leave POST | end date 30 February": {
+    "status": 400,
+    "body": {
+      "error": "end_date is not a valid date"
+    }
+  },
+  "leave POST | end date 31 April": {
+    "status": 400,
+    "body": {
+      "error": "end_date is not a valid date"
+    }
+  },
+  "leave POST | end date month 13": {
+    "status": 400,
+    "body": {
+      "error": "end_date is not a valid date"
+    }
+  },
   "leave POST | medical leave type | by staff": {
     "status": 400,
     "body": {
@@ -706,10 +808,148 @@
       "error": "Unauthorized"
     }
   },
+  "leave POST | start date 30 February": {
+    "status": 400,
+    "body": {
+      "error": "start_date is not a valid date"
+    }
+  },
+  "leave POST | start date 31 April": {
+    "status": 400,
+    "body": {
+      "error": "start_date is not a valid date"
+    }
+  },
+  "leave POST | start date month 13": {
+    "status": 400,
+    "body": {
+      "error": "start_date is not a valid date"
+    }
+  },
   "leave POST | unknown leave type | by staff": {
     "status": 400,
     "body": {
       "error": "leave_type must be \"annual\", \"medical\" or \"special\""
+    }
+  },
+  "leave figures GET | impossible date 30 February": {
+    "status": 400,
+    "body": {
+      "error": "date must be YYYY-MM-DD"
+    }
+  },
+  "leave figures GET | impossible date 31 April": {
+    "status": 400,
+    "body": {
+      "error": "date must be YYYY-MM-DD"
+    }
+  },
+  "leave figures GET | impossible date month 13": {
+    "status": 400,
+    "body": {
+      "error": "date must be YYYY-MM-DD"
+    }
+  },
+  "leave figures GET | signed out": {
+    "status": 401,
+    "body": {
+      "error": "Unauthorized"
+    }
+  },
+  "leave rules GET | by mgr": {
+    "status": 403,
+    "body": {
+      "error": "Owner access required"
+    }
+  },
+  "leave rules GET | by staff": {
+    "status": 403,
+    "body": {
+      "error": "Owner access required"
+    }
+  },
+  "leave rules PATCH | annual negative | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Annual entitlement must be between 0 and 365 days"
+    }
+  },
+  "leave rules PATCH | annual over 365 | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Annual entitlement must be between 0 and 365 days"
+    }
+  },
+  "leave rules PATCH | body \"text\" | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Body must be a JSON object"
+    }
+  },
+  "leave rules PATCH | body 5 | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Body must be a JSON object"
+    }
+  },
+  "leave rules PATCH | body [] | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Body must be a JSON object"
+    }
+  },
+  "leave rules PATCH | body null | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Body must be a JSON object"
+    }
+  },
+  "leave rules PATCH | body true | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Body must be a JSON object"
+    }
+  },
+  "leave rules PATCH | by mgr": {
+    "status": 403,
+    "body": {
+      "error": "Owner access required"
+    }
+  },
+  "leave rules PATCH | by staff": {
+    "status": 403,
+    "body": {
+      "error": "Owner access required"
+    }
+  },
+  "leave rules PATCH | carry fraction | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Carry-forward months must be a whole number"
+    }
+  },
+  "leave rules PATCH | carry over 12 | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Carry-forward months must be between 0 and 12"
+    }
+  },
+  "leave rules PATCH | medical not a number | by owner": {
+    "status": 400,
+    "body": {
+      "error": "Medical entitlement must be a whole number"
+    }
+  },
+  "leave rules PATCH | nothing to change | by owner": {
+    "status": 400,
+    "body": {
+      "error": "No updatable fields provided"
+    }
+  },
+  "leave rules PATCH | signed out": {
+    "status": 401,
+    "body": {
+      "error": "Unauthorized"
     }
   },
   "other cafe | GET one timesheet | by owner2": {

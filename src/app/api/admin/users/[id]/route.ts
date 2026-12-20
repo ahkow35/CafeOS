@@ -9,19 +9,19 @@ import {
   parseMoney,
   ValidationError,
 } from '@/lib/validators';
-import { setBalance, readMemberWithBalances, type EmploymentUpdate } from '@/lib/leaveBalance';
+import {
+  setEmployment, readMemberWithBalances, lockLeaveWrite, changeMemberTerms, adjustBalance,
+  LeaveUnavailableError, ActorChangedError, type EmploymentUpdate, type TermsChange,
+} from '@/lib/leaveBalance';
+import { parseAdjustment, parseEntitlementOverride, parseStartDate } from '@/lib/leaveRules';
+import { todayInSingapore } from '@/lib/dateUtils';
 
 export const runtime = 'nodejs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function parseBalance(input: unknown, label: string): number {
-  const n = typeof input === 'number' ? input : Number(input);
-  if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n)) {
-    throw new ValidationError(`${label} must be a non-negative integer`);
-  }
-  return n;
-}
+/** Raised when the person is no longer an active member once the locks are held. → HTTP 404. */
+class MemberGoneError extends Error {}
 
 function parseBool(input: unknown, label: string): boolean {
   if (typeof input !== 'boolean') throw new ValidationError(`${label} must be true or false`);
@@ -65,12 +65,17 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     if ('full_name' in body) identityUpdate.full_name = parseFullName(body.full_name);
     if ('job_title' in body) employmentUpdate.job_title = parseJobTitle(body.job_title);
     if ('role' in body) newRole = parseRole(body.role);
-    if ('annual_leave_balance' in body) {
-      employmentUpdate.annual_leave_balance = parseBalance(body.annual_leave_balance, 'Annual leave balance');
+    // Balances are no longer set to an absolute number: the owner adds or subtracts days for the current year.
+    if ('annual_leave_balance' in body || 'medical_leave_balance' in body) {
+      throw new ValidationError('Leave balances are changed by adding or subtracting days (annual_leave_adjustment, medical_leave_adjustment)');
     }
-    if ('medical_leave_balance' in body) {
-      employmentUpdate.medical_leave_balance = parseBalance(body.medical_leave_balance, 'Medical leave balance');
-    }
+    const termsChange: TermsChange = {};
+    if ('start_date' in body) termsChange.startDate = parseStartDate(body.start_date);
+    if ('annual_entitlement' in body) termsChange.annualEntitlement = parseEntitlementOverride(body.annual_entitlement, 'Annual entitlement');
+    if ('medical_entitlement' in body) termsChange.medicalEntitlement = parseEntitlementOverride(body.medical_entitlement, 'Medical entitlement');
+    const adjustments: { kind: 'annual' | 'medical'; change: number }[] = [];
+    if ('annual_leave_adjustment' in body) adjustments.push({ kind: 'annual', change: parseAdjustment(body.annual_leave_adjustment, 'Annual leave adjustment') });
+    if ('medical_leave_adjustment' in body) adjustments.push({ kind: 'medical', change: parseAdjustment(body.medical_leave_adjustment, 'Medical leave adjustment') });
     if ('medical_claim_balance' in body) {
       employmentUpdate.medical_claim_balance = parseMoney(body.medical_claim_balance, 'Medical claim cap', { allowZero: true, max: 99999.99 });
     }
@@ -80,7 +85,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
     const hasIdentity = Object.keys(identityUpdate).length > 0;
     const hasEmployment = Object.keys(employmentUpdate).length > 0;
-    if (!hasIdentity && !hasEmployment && newRole === undefined) {
+    if (newRole !== undefined) termsChange.role = newRole;
+    const hasTerms = Object.keys(termsChange).length > 0;
+    if (!hasIdentity && !hasEmployment && !hasTerms && adjustments.length === 0) {
       return NextResponse.json({ error: 'No updatable fields provided' }, { status: 400 });
     }
 
@@ -95,18 +102,20 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     }
 
     await withTenantTx(ctx, async (tx) => {
-      // Membership role.
-      if (newRole !== undefined) {
-        await tx.query(
-          `UPDATE cafe_memberships SET role = $1
-            WHERE cafe_id = $2 AND user_id = $3`,
-          [newRole, ctx.cafeId, id],
-        );
+      // Anything that touches leave (role, start date, entitlements, -/+) takes the locks in the fixed order:
+      // café, then the owner's and the person's membership rows in id order. The owner's role is re-checked after.
+      if (hasTerms || adjustments.length > 0) {
+        const members = await lockLeaveWrite(tx, ctx.cafeId, [ctx.userId, id], { userId: ctx.userId, role: ctx.role });
+        const target = members.get(id);
+        if (!target || target.status !== 'active') throw new MemberGoneError();
+        const today = todayInSingapore(); // one clock reading, right after the locks
+        if (hasTerms) await changeMemberTerms(tx, { cafeId: ctx.cafeId, member: target, change: termsChange, today });
+        for (const a of adjustments) await adjustBalance(tx, { cafeId: ctx.cafeId, member: target, kind: a.kind, change: a.change, today });
       }
 
       // Café-scoped employment fields — scoped to (cafe_id, user_id).
       if (hasEmployment) {
-        await setBalance(tx, ctx.cafeId, id, employmentUpdate);
+        await setEmployment(tx, ctx.cafeId, id, employmentUpdate);
       }
 
       // Global identity — full_name only.
@@ -120,7 +129,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
     // Fetch the final merged state (identity from profiles, employment from membership).
     // is_active in the response reflects the per-café employment flag.
-    const { rows: finalRows } = await readMemberWithBalances(ctx.cafeId, id);
+    const finalRows = await readMemberWithBalances(ctx.cafeId, id);
 
     if (finalRows.length === 0) return NextResponse.json({ error: 'User not found' }, { status: 404 });
     const r = finalRows[0];
@@ -133,6 +142,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     });
   } catch (e) {
     if (e instanceof ValidationError) return NextResponse.json({ error: e.message }, { status: 400 });
+    if (e instanceof MemberGoneError) return NextResponse.json({ error: 'User not found in this cafe' }, { status: 404 });
+    if (e instanceof ActorChangedError) return NextResponse.json({ error: e.message }, { status: 409 });
+    if (e instanceof LeaveUnavailableError) return NextResponse.json({ error: e.message }, { status: 503 });
     if (e instanceof AuthError) {
       const status = e.code === 'unauthorized' ? 401 : 403;
       return NextResponse.json({ error: e.message }, { status });

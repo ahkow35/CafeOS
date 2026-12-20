@@ -4,11 +4,13 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 
 interface LeaveBalanceCardProps {
-    annualBalance: number;
-    medicalBalance: number;
+    annualBalance: number | string;
+    medicalBalance: number | string;
+    /** Carried days still usable today and the last day to use them (carry-forward on and before the cutoff). */
+    carriedNote?: string | null;
 }
 
-export default function LeaveBalanceCard({ annualBalance, medicalBalance }: LeaveBalanceCardProps) {
+export default function LeaveBalanceCard({ annualBalance, medicalBalance, carriedNote }: LeaveBalanceCardProps) {
     const { slug } = useParams<{ slug: string }>();
     const base = `/c/${slug}`;
 
@@ -30,6 +32,9 @@ export default function LeaveBalanceCard({ annualBalance, medicalBalance }: Leav
                     }}>
                         {annualBalance}
                     </div>
+                    {carriedNote && (
+                        <div className="text-muted" style={{ fontSize: '0.75rem', marginTop: '0.5rem' }}>{carriedNote}</div>
+                    )}
                 </div>
             </Link>
             <Link href={`${base}/leave/apply?type=medical`} style={{ textDecoration: 'none' }}>
