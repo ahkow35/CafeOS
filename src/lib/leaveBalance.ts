@@ -16,7 +16,7 @@ import { todayInSingapore } from '@/lib/dateUtils';
 import { ValidationError } from '@/lib/validators';
 import type { LeaveStatus } from '@/lib/workflows/leave';
 import {
-  FIRST_LEAVE_YEAR, allowedLeaveRange, annualNotSetFor, carriedToUse, emptyLedger, entitlementFor,
+  FIRST_LEAVE_YEAR, allowedLeaveRange, annualNotSetFor, carriedToUse, emptyLedger, entitlementFor, entitlementNotOpenYet,
   figuresFor, ledgerKey, yearOf,
   type CafeRules, type Figures, type Ledger, type LeaveKind, type MemberTerms,
 } from '@/lib/leaveRules';
@@ -267,6 +267,8 @@ export async function placeLeave(
   }
   const countedYear = yearOf(p.startDate);
   if (kind === null) return { countedYear, carriedDays: 0 };
+  const notOpen = entitlementNotOpenYet(p.startDate, p.today);
+  if (notOpen) throw new ValidationError(notOpen);
 
   const rules = await readRules(tx, p.cafeId);
   await ensureRecords(tx, p.cafeId, p.member.userId, [countedYear - 1, countedYear], p.member.terms, rules);

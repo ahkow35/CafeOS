@@ -177,6 +177,16 @@ export function carriedToUse(days: number, carriedAvail: number): number {
   return Math.min(days, carriedAvail);
 }
 
+/**
+ * Annual and medical leave starting in a later year than today draws on that year's entitlement, which opens only on
+ * its 1 January (Nyan, 2026-12-20). Returns the message for the person, or null when the start date's year is open.
+ * Special Leave has no entitlement and is not limited by this.
+ */
+export function entitlementNotOpenYet(startDate: string, today: string): string | null {
+  const year = yearOf(startDate);
+  return year > yearOf(today) ? `${year} leave entitlement opens on 1 January ${year}.` : null;
+}
+
 /** The dates a new request may use: from 1 January of last year (back-dating) to 31 December of next year, never before 2026. */
 export function allowedLeaveRange(today: string): { min: string; max: string } {
   const year = yearOf(today);

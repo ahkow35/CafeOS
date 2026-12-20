@@ -307,14 +307,29 @@ describe('leave entitlement', { skip }, () => {
     await submit(s, m.userId, 'staff', { start: '2026-01-05', days: 1, today: '2027-02-01' }); // 1 Jan of last year is allowed
   });
 
+  test("next year's annual and medical leave is refused until its 1 January; a request starting this year may run into it", async () => {
+    const pool = await freshDb();
+    const s = await seedCafe(pool, { carry: 3 });
+    const m = await addMember(pool, s.cafe, 'staff');
+    await assert.rejects(submit(s, m.userId, 'staff', { start: '2027-04-06', days: 2, today: '2026-12-20' }), /^ValidationError: 2027 leave entitlement opens on 1 January 2027\.$/);
+    await assert.rejects(submit(s, m.userId, 'staff', { type: 'medical', start: '2027-01-01', days: 1, today: '2026-12-31' }), /2027 leave entitlement opens on 1 January 2027/);
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM leave_requests`)).rows[0].n, 0, 'nothing written');
+    const span = await submit(s, m.userId, 'staff', { start: '2026-12-31', days: 3, today: '2026-12-20' }); // counts to 2026
+    assert.equal(span.countedYear, 2026);
+    const opened = await submit(s, m.userId, 'staff', { start: '2027-04-06', days: 2, today: '2027-01-01' });
+    assert.equal(opened.countedYear, 2027);
+  });
+
   test('over-reserved carry after an owner -1: Remaining of the old year goes negative, the booking stands, nothing more carries', async () => {
     const pool = await freshDb();
     const s = await seedCafe(pool, { carry: 3 });
     const m = await addMember(pool, s.cafe, 'staff');
     await addRequest(pool, s.cafe, m.userId, { start: '2026-06-01', days: 9 });
     const today = '2026-12-20';
-    const p = await submit(s, m.userId, 'staff', { start: '2027-02-01', days: 5, today }); // books all 5 unused days
-    assert.equal(p.carriedDays, 5);
+    // A booking of all 5 unused days, made in 2026 before next year's leave was held back to its 1 January (such
+    // bookings exist in production); the owner then takes 1 day off 2026, and a new booking follows in January.
+    await addRequest(pool, s.cafe, m.userId, { start: '2027-02-01', days: 5, carried: 5, status: 'pending_manager' });
+    const booked = '2027-01-05';
     await inTx(pool, s.owner, async (tx) => {
       const mem = (await lockLeaveWrite(bc(tx), s.cafe, [s.owner, m.userId], { userId: s.owner, role: 'owner' })).get(m.userId)!;
       await adjustBalance(bc(tx), { cafeId: s.cafe, member: mem, kind: 'annual', change: -1, today });
@@ -322,7 +337,7 @@ describe('leave entitlement', { skip }, () => {
     const r = await remaining(s, m.userId, 'annual', 2026);
     assert.equal(r.rem, -1);
     assert.equal(r.carriedFor('2027-02-10'), 0);
-    const q = await submit(s, m.userId, 'staff', { start: '2027-02-15', days: 2, today });
+    const q = await submit(s, m.userId, 'staff', { start: '2027-02-15', days: 2, today: booked });
     assert.equal(q.carriedDays, 0);
     assert.equal((await pool.query(`SELECT days_requested FROM leave_requests WHERE start_date = '2027-02-01'`)).rows[0].days_requested, 5);
   });
@@ -404,8 +419,10 @@ describe('leave entitlement', { skip }, () => {
     await addRequest(pool, s.cafe, withFuture.userId, { start: '2028-02-01', days: 1 });
     await inTx(pool, s.owner, async (tx) => {
       const ms = await lockLeaveWrite(bc(tx), s.cafe, [s.owner, without.userId, withFuture.userId], { userId: s.owner, role: 'owner' });
-      // placeLeave writes the 2028 record for the second person, the way a real booking would.
-      await placeLeave(bc(tx), { cafeId: s.cafe, member: ms.get(withFuture.userId)!, leaveType: 'annual', startDate: '2028-06-01', endDate: '2028-06-01', days: 1, today: '2027-12-30' });
+      // The second person has a 2028 record, as a booking made before next year's leave was held back to its
+      // 1 January wrote one (such bookings exist in production).
+      await tx.query(`INSERT INTO leave_years (cafe_id, user_id, year, kind, entitlement, adjustment)
+                      VALUES ($1, $2, 2027, 'annual', 14, 0), ($1, $2, 2028, 'annual', 14, 0)`, [s.cafe, withFuture.userId]);
       for (const u of [without.userId, withFuture.userId]) {
         await changeMemberTerms(bc(tx), { cafeId: s.cafe, member: ms.get(u)!, change: { role: 'part_timer' }, today });
       }

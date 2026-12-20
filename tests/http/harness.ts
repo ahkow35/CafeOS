@@ -307,8 +307,15 @@ export async function rows<T = Json>(text: string, params: unknown[] = []): Prom
 /** The current calendar year in Singapore. */
 export function thisYear(): number { return Number(new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 4)); }
 
-/** The year leave tests book into: next year, which the apply range always allows and which is never in the past. */
-export function leaveYear(): number { return thisYear() + 1; }
+/** The year leave tests book into: this year. Next year's annual and medical leave opens only on its 1 January. */
+export function leaveYear(): number { return thisYear(); }
+
+/** Today and the next `days - 1` days (Singapore): never retrospective, and it counts to this year (by its start date). */
+export function bookableDates(days: number): [string, string] {
+  const start = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+  const end = new Date(Date.parse(`${start}T00:00:00Z`) + (days - 1) * 86_400_000).toISOString().slice(0, 10);
+  return [start, end];
+}
 
 /**
  * Remaining leave of one kind in one year, worked out in SQL from the stored record (or, with none yet, the entitlement
