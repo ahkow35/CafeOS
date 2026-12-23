@@ -252,6 +252,23 @@ export function leaveEntitlementCases(): void {
       assert.equal(await remainingOf(who.id, 'annual', next, cafeId), 13);
     });
 
+    test("before 1 January, this year's unused days can be booked for next year, and no more than those", async () => {
+      const { cafeId } = await cafeWithRules({ carry_forward_months: 3 });
+      const who = await newMember('staff', cafeId);
+      const y = thisYear();
+      const next = y + 1;
+      await row(`INSERT INTO leave_requests (cafe_id, user_id, leave_type, start_date, end_date, days_requested, status, counted_year)
+                 VALUES ($1, $2, 'annual', $3, $4, 11, 'approved', $5)`, [cafeId, who.id, `${y}-01-05`, `${y}-01-15`, y]);
+      const over = await ask(who, `${next}-02-01`, `${next}-02-04`);
+      expectStatus(over, 400);
+      assert.equal(over.json.error, `Only 3 days carried from ${y} can be used before 1 January ${next}. Requested 4.`);
+      const r = await ask(who, `${next}-02-03`, `${next}-02-05`);
+      expectStatus(r, 201);
+      assert.deepEqual([r.json.request.counted_year, r.json.request.carried_days], [next, 3]);
+      assert.equal(await remainingOf(who.id, 'annual', y, cafeId), 0);
+      assert.equal(await remainingOf(who.id, 'annual', next, cafeId), 14);
+    });
+
     test('double spend: two requests sent at once cannot both take the same carried days', NO_YEAR_BEFORE, async () => {
       const { who, y, cafeId } = await carrier(9);
       const next = y + 1;

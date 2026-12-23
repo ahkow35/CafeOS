@@ -89,13 +89,19 @@ export default function LeaveApplicationForm() {
     // Special leave has no balance and no cap. A figure for a different date than the one chosen is not used to block.
     const hasBalance = leaveType !== 'special';
     const forChosenDate = figuresCurrent && !!startDate && figuresDate === startDate;
-    // Waiting for the figures of the chosen start date (still loading, or the fetch failed): submitting is held back.
-    // Next year's entitlement opens on its 1 January: annual and medical leave starting then is refused until that day.
-    const notOpenYet = hasBalance && !!startDate ? entitlementNotOpenYet(startDate, today) : null;
-    const checkingBalance = hasBalance && !!startDate && inRange(startDate) && !forChosenDate && !notOpenYet;
     const kindFigures = figures ? (leaveType === 'annual' ? figures.annual : figures.medical) : undefined;
-    const availableBalance = Math.max(0, kindFigures?.available ?? 0);
-    const overBalance = hasBalance && forChosenDate && daysRequested > availableBalance;
+    // Next year's entitlement opens on its 1 January. Until then annual leave can use only the days carried from this
+    // year (known once the figures for the chosen date are in); with none, and for medical leave, it is refused.
+    const closedYear = hasBalance && !!startDate ? entitlementNotOpenYet(startDate, today) : null;
+    const carriedOnly = !!closedYear && leaveType === 'annual' && forChosenDate && !!kindFigures && kindFigures.carried > 0;
+    // What can be booked for the chosen date (shown on the cards for every leave type): only carried days while its year is closed.
+    const yearClosed = !!entitlementNotOpenYet(startDate || today, today);
+    const bookable = (f: { carried: number; available: number }) => (yearClosed ? f.carried : f.available);
+    const notOpenYet = closedYear && !carriedOnly && (leaveType === 'medical' || forChosenDate) ? closedYear : null;
+    // Waiting for the figures of the chosen start date (still loading, or the fetch failed): submitting is held back.
+    const checkingBalance = hasBalance && !!startDate && inRange(startDate) && !forChosenDate && !notOpenYet;
+    const availableBalance = Math.max(0, kindFigures ? bookable(kindFigures) : 0);
+    const overBalance = hasBalance && forChosenDate && !notOpenYet && daysRequested > availableBalance;
     const isRetrospective = !!startDate && startDate < today;
 
     const handleSubmit = async (e: React.FormEvent) => {
@@ -233,7 +239,7 @@ export default function LeaveApplicationForm() {
                             >
                                 <div className="stat-label">Annual Leave</div>
                                 <div className="text-muted mt-sm" style={{ fontSize: '0.75rem' }}>
-                                    {figures ? `${figures.annual.available} days left` : '…'}
+                                    {figures ? `${bookable(figures.annual)} days left` : '…'}
                                 </div>
                                 {figures && figures.annual.carried > 0 && (
                                     <div className="text-muted" style={{ fontSize: '0.7rem' }}>
@@ -253,7 +259,7 @@ export default function LeaveApplicationForm() {
                             >
                                 <div className="stat-label">Medical Leave</div>
                                 <div className="text-muted mt-sm" style={{ fontSize: '0.75rem' }}>
-                                    {figures ? `${figures.medical.available} days left` : '…'}
+                                    {figures ? `${bookable(figures.medical)} days left` : '…'}
                                 </div>
                             </button>
                             <button
@@ -303,7 +309,12 @@ export default function LeaveApplicationForm() {
                                     {notOpenYet} Choose a date in {today.slice(0, 4)}, or apply on or after 1 January.
                                 </p>
                             )}
-                            {kindFigures && hasBalance && startDate && !notOpenYet && (
+                            {carriedOnly && kindFigures && (
+                                <p className="form-hint mt-xs text-muted" style={{ fontSize: '0.75rem' }}>
+                                    You can book your {carriedText(kindFigures.carried, kindFigures.carriedExpiresOn)}, carried from {kindFigures.year - 1}. {closedYear}
+                                </p>
+                            )}
+                            {kindFigures && hasBalance && startDate && !closedYear && (
                                 <p className="form-hint mt-xs text-muted" style={{ fontSize: '0.75rem' }}>
                                     {kindFigures.remaining} day{kindFigures.remaining === 1 ? '' : 's'} left in {kindFigures.year}
                                     {kindFigures.carried > 0 ? `, plus ${carriedText(kindFigures.carried, kindFigures.carriedExpiresOn)} carried` : ''}

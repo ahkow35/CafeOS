@@ -43,9 +43,9 @@ test("special leave has no entitlement, so next year's dates are not held back t
   assert.deepEqual(p, { countedYear: 2027, carriedDays: 0 });
 });
 
-test("next year's annual leave is refused before any SQL runs", async () => {
+test("next year's medical leave is refused before any SQL runs", async () => {
   const tx = fakeTx();
-  await assert.rejects(placeLeave(tx, { cafeId: 'c1', member, leaveType: 'annual', startDate: '2027-04-06', endDate: '2027-04-07', days: 2, today: '2026-12-20' }), /2027 leave entitlement opens on 1 January 2027/);
+  await assert.rejects(placeLeave(tx, { cafeId: 'c1', member, leaveType: 'medical', startDate: '2027-04-06', endDate: '2027-04-07', days: 2, today: '2026-12-20' }), /2027 leave entitlement opens on 1 January 2027/);
   assert.deepEqual(tx.calls, []);
 });
 
