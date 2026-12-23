@@ -94,6 +94,8 @@ export default function LeaveApplicationForm() {
     // year (known once the figures for the chosen date are in); with none, and for medical leave, it is refused.
     const closedYear = hasBalance && !!startDate ? entitlementNotOpenYet(startDate, today) : null;
     const carriedOnly = !!closedYear && leaveType === 'annual' && forChosenDate && !!kindFigures && kindFigures.carried > 0;
+    // The Annual card says what can be booked for the chosen date, whichever leave type is selected.
+    const annualBookable = figures && (entitlementNotOpenYet(startDate || today, today) && figures.annual.carried > 0 ? figures.annual.carried : figures.annual.available);
     const notOpenYet = closedYear && !carriedOnly && (leaveType === 'medical' || forChosenDate) ? closedYear : null;
     // Waiting for the figures of the chosen start date (still loading, or the fetch failed): submitting is held back.
     const checkingBalance = hasBalance && !!startDate && inRange(startDate) && !forChosenDate && !notOpenYet;
@@ -236,7 +238,7 @@ export default function LeaveApplicationForm() {
                             >
                                 <div className="stat-label">Annual Leave</div>
                                 <div className="text-muted mt-sm" style={{ fontSize: '0.75rem' }}>
-                                    {figures ? `${carriedOnly ? figures.annual.carried : figures.annual.available} days left` : '…'}
+                                    {figures ? `${annualBookable} days left` : '…'}
                                 </div>
                                 {figures && figures.annual.carried > 0 && (
                                     <div className="text-muted" style={{ fontSize: '0.7rem' }}>
