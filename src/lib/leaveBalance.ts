@@ -276,7 +276,8 @@ export async function placeLeave(
   const f = figuresFor(kind, p.startDate, ledger, p.member.terms, rules);
   const refusal = closedYearRefusal(p.startDate, p.today, p.days, f.carried);
   if (refusal) throw new ValidationError(refusal);
-  if (p.days > f.available) {
+  // Until the year opens only the carried days count (checked above), whatever its own balance is.
+  if (!notOpen && p.days > f.available) {
     throw new ValidationError(`Insufficient ${p.leaveType} leave balance. Requested ${p.days}, available ${Math.max(0, f.available)}.`);
   }
   return { countedYear, carriedDays: kind === 'annual' ? carriedToUse(p.days, f.carried) : 0 };

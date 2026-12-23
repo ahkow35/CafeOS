@@ -362,6 +362,17 @@ describe('leave entitlement', { skip }, () => {
     assert.equal(await second, '2027 leave entitlement opens on 1 January 2027.');
   });
 
+  test('before 1 January, carried days can be booked in full even when next year is already overdrawn', async () => {
+    const pool = await freshDb();
+    const s = await seedCafe(pool, { carry: 3 });
+    const m = await addMember(pool, s.cafe, 'staff');
+    await addRequest(pool, s.cafe, m.userId, { start: '2027-04-05', days: 10 }); // booked before next year was held back
+    await pool.query(`INSERT INTO leave_years (cafe_id, user_id, year, kind, entitlement, adjustment)
+                      VALUES ($1, $2, 2026, 'annual', 14, 0), ($1, $2, 2027, 'annual', 0, 0)`, [s.cafe, m.userId]);
+    assert.equal((await remaining(s, m.userId, 'annual', 2027)).rem, -10);
+    assert.deepEqual(await submit(s, m.userId, 'staff', { start: '2027-02-01', days: 5, today: '2026-12-23' }), { countedYear: 2027, carriedDays: 5 });
+  });
+
   test('before 1 January with carry-forward off, next year stays closed', async () => {
     const pool = await freshDb();
     const s = await seedCafe(pool, { carry: 0 });
