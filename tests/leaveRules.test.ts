@@ -6,7 +6,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   entitlementFor, proRate, proRatedMonths, remainingIn, carriedAvailable, cutoffDate, figuresFor, carriedToUse,
-  allowedLeaveRange, annualNotSet, entitlementNotOpenYet, emptyLedger, ledgerKey, parseEntitlement, parseEntitlementOverride,
+  allowedLeaveRange, annualNotSet, closedYearRefusal, entitlementNotOpenYet, emptyLedger, ledgerKey, parseEntitlement, parseEntitlementOverride,
   parseCarryMonths, parseStartDate, parseAdjustment, isRealDate, annualNotSetFor,
   type CafeRules, type Ledger, type MemberTerms,
 } from '../src/lib/leaveRules';
@@ -172,6 +172,15 @@ describe('dates and input', () => {
     assert.equal(entitlementNotOpenYet('2026-03-01', '2027-01-10'), null);
     assert.deepEqual(allowedLeaveRange('2027-01-01'), { min: '2026-01-01', max: '2028-12-31' });
     assert.deepEqual(allowedLeaveRange('2028-06-30'), { min: '2027-01-01', max: '2029-12-31' });
+  });
+
+  test('before 1 January only carried days can be booked for next year', () => {
+    const closed = '2027 leave entitlement opens on 1 January 2027.';
+    assert.equal(closedYearRefusal('2027-02-03', '2026-12-23', 3, 3), null);
+    assert.equal(closedYearRefusal('2027-02-03', '2026-12-23', 4, 3), 'Only 3 days carried from 2026 can be used before 1 January 2027. Requested 4.');
+    assert.equal(closedYearRefusal('2027-02-03', '2026-12-23', 2, 1), 'Only 1 day carried from 2026 can be used before 1 January 2027. Requested 2.');
+    assert.equal(closedYearRefusal('2027-02-03', '2026-12-23', 1, 0), closed);
+    assert.equal(closedYearRefusal('2027-02-03', '2027-01-01', 9, 3), null, 'open: the balance check decides');
   });
 
   test('bounds: entitlements 0 to 365, carry months 0 to 12, whole numbers only', () => {

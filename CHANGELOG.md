@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-23 — Unused annual days can be booked for next year before 1 January
+
+### What people see
+- Before 1 January, annual leave for next year can be booked with the days left from this year, if it starts on or before the
+  carry-forward cutoff. Until now every request for next year was refused. Next year's own days still open on 1 January,
+  and medical leave for next year is still refused until then.
+- Asking for more than the carried days is refused with, for example, "Only 3 days carried from 2026 can be used before 1 January 2027."
+
 ## 2026-12-20 — Next year's leave opens on 1 January
 
 ### What people see

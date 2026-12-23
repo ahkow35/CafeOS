@@ -16,7 +16,7 @@ import { todayInSingapore } from '@/lib/dateUtils';
 import { ValidationError } from '@/lib/validators';
 import type { LeaveStatus } from '@/lib/workflows/leave';
 import {
-  FIRST_LEAVE_YEAR, allowedLeaveRange, annualNotSetFor, carriedToUse, emptyLedger, entitlementFor, entitlementNotOpenYet,
+  FIRST_LEAVE_YEAR, allowedLeaveRange, annualNotSetFor, carriedToUse, closedYearRefusal, emptyLedger, entitlementFor, entitlementNotOpenYet,
   figuresFor, ledgerKey, yearOf,
   type CafeRules, type Figures, type Ledger, type LeaveKind, type MemberTerms,
 } from '@/lib/leaveRules';
@@ -268,12 +268,14 @@ export async function placeLeave(
   const countedYear = yearOf(p.startDate);
   if (kind === null) return { countedYear, carriedDays: 0 };
   const notOpen = entitlementNotOpenYet(p.startDate, p.today);
-  if (notOpen) throw new ValidationError(notOpen);
+  if (notOpen && kind === 'medical') throw new ValidationError(notOpen); // medical days never carry
 
   const rules = await readRules(tx, p.cafeId);
   await ensureRecords(tx, p.cafeId, p.member.userId, [countedYear - 1, countedYear], p.member.terms, rules);
   const ledger = await readLedger(tx, p.cafeId, p.member.userId);
   const f = figuresFor(kind, p.startDate, ledger, p.member.terms, rules);
+  const refusal = closedYearRefusal(p.startDate, p.today, p.days, f.carried);
+  if (refusal) throw new ValidationError(refusal);
   if (p.days > f.available) {
     throw new ValidationError(`Insufficient ${p.leaveType} leave balance. Requested ${p.days}, available ${Math.max(0, f.available)}.`);
   }

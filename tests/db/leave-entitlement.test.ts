@@ -320,6 +320,55 @@ describe('leave entitlement', { skip }, () => {
     assert.equal(opened.countedYear, 2027);
   });
 
+  test('before 1 January, unused days of this year can be booked for next year up to the cutoff, and nothing beyond them', async () => {
+    const pool = await freshDb();
+    const s = await seedCafe(pool, { carry: 3 });
+    const m = await addMember(pool, s.cafe, 'staff');
+    await addRequest(pool, s.cafe, m.userId, { start: '2026-06-01', days: 11 }); // 3 of 14 left
+    const today = '2026-12-23';
+    const ask = (start: string, days: number, type?: string) => submit(s, m.userId, 'staff', { type, start, days, today });
+    await assert.rejects(ask('2027-02-01', 4), /^ValidationError: Only 3 days carried from 2026 can be used before 1 January 2027\. Requested 4\.$/);
+    await assert.rejects(ask('2027-04-01', 1), /^ValidationError: 2027 leave entitlement opens on 1 January 2027\.$/, 'after the cutoff');
+    await assert.rejects(ask('2027-02-03', 1, 'medical'), /^ValidationError: 2027 leave entitlement opens on 1 January 2027\.$/);
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM leave_years WHERE year = 2027`)).rows[0].n, 0, 'a refusal writes nothing');
+    assert.deepEqual(await ask('2027-02-03', 3), { countedYear: 2027, carriedDays: 3 });
+    assert.equal((await remaining(s, m.userId, 'annual', 2026)).rem, 0);
+    assert.equal((await remaining(s, m.userId, 'annual', 2027)).rem, 14, "next year's own days are untouched");
+    await assert.rejects(ask('2027-03-01', 1), /2027 leave entitlement opens on 1 January 2027/, 'carried days are spent once');
+    await assert.rejects(ask('2026-12-28', 1), /Requested 1, available 0\./, 'and are gone from this year');
+  });
+
+  test('two requests before 1 January for the same carried days: the second waits for the first, then is refused', async () => {
+    const pool = await freshDb();
+    const s = await seedCafe(pool, { carry: 3 });
+    const m = await addMember(pool, s.cafe, 'staff');
+    await addRequest(pool, s.cafe, m.userId, { start: '2026-06-01', days: 11 });
+    const today = '2026-12-23';
+    let second!: Promise<unknown>;
+    await inTx(pool, m.userId, async (tx) => {
+      const member = (await lockLeaveWrite(bc(tx), s.cafe, [m.userId], { userId: m.userId, role: 'staff' })).get(m.userId)!;
+      const p = await placeLeave(bc(tx), { cafeId: s.cafe, member, leaveType: 'annual', startDate: '2027-02-03', endDate: '2027-02-05', days: 3, today });
+      second = submit(s, m.userId, 'staff', { start: '2027-03-01', days: 3, today }).then(() => 'accepted', (e: Error) => e.message);
+      let waiting = 0;
+      for (let i = 0; i < 100 && waiting === 0; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+        waiting = (await pool.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)).rows[0].n;
+      }
+      assert.equal(waiting, 1, 'the second request is held by the first');
+      await tx.query(
+        `INSERT INTO leave_requests (cafe_id, user_id, leave_type, start_date, end_date, days_requested, status, counted_year, carried_days)
+         VALUES ($1, $2, 'annual', '2027-02-03', '2027-02-05', 3, 'pending_manager', $3, $4)`, [s.cafe, m.userId, p.countedYear, p.carriedDays]);
+    });
+    assert.equal(await second, '2027 leave entitlement opens on 1 January 2027.');
+  });
+
+  test('before 1 January with carry-forward off, next year stays closed', async () => {
+    const pool = await freshDb();
+    const s = await seedCafe(pool, { carry: 0 });
+    const m = await addMember(pool, s.cafe, 'staff');
+    await assert.rejects(submit(s, m.userId, 'staff', { start: '2027-02-03', days: 1, today: '2026-12-23' }), /2027 leave entitlement opens on 1 January 2027/);
+  });
+
   test('over-reserved carry after an owner -1: Remaining of the old year goes negative, the booking stands, nothing more carries', async () => {
     const pool = await freshDb();
     const s = await seedCafe(pool, { carry: 3 });
